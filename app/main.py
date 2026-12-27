@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.17.0"
+APP_VERSION = "1.17.1"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -374,7 +374,9 @@ async def hls_proxy(path: str, request: Request) -> StreamingResponse:
     url = f"{HLS_UPSTREAM}/{path}"
     if request.url.query:
         url += "?" + request.url.query
-    client = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=3.0), follow_redirects=False)
+    # MediaMTX-HLS nutzt einen Cookie-Check (302 + Set-Cookie); Redirects/Cookies
+    # übernimmt httpx intern, damit der Browser nur einfache /hls/...-URLs sieht.
+    client = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=3.0), follow_redirects=True)
     headers: dict[str, str] = {}
     for k in ("range", "if-none-match", "if-modified-since"):
         if k in request.headers:
