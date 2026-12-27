@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>tube2rtsp</Name>
+  <Repository>ghcr.io/m1anuel/tube2rtsp:latest</Repository>
+  <Registry>https://github.com/m1anuel/tube2rtsp/pkgs/container/tube2rtsp</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/m1anuel/tube2rtsp/issues</Support>
+  <Project>https://github.com/m1anuel/tube2rtsp</Project>
+  <ReadMe>https://github.com/m1anuel/tube2rtsp#readme</ReadMe>
+  <Overview>Spielt Videos von Videowebseiten sortiert nach „Beliebt“ &amp; Co. nacheinander als RTSP-Stream ab. Ein Mix-Kanal über alle aktiven Seiten (Seitenwechsel nach konfigurierbarer Videoanzahl) plus ein eigener On-Demand-RTSP-Kanal pro Seite. WebUI zum Hinzufügen/Bearbeiten/Löschen von Seiten, Sortierung, Vorladen/Vor-Testen, Einstellungen und Logs. Video wird durchgereicht (kein Re-Encoding, Ton auf AAC normalisiert). Seiten werden in der WebUI angelegt; optionale private Adapter liegen außerhalb des Images unter /config/adapters.</Overview>
+  <Category>MediaServer:Video Tools:Utilities</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/m1anuel/tube2rtsp/main/unraid/my-tube2rtsp.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/m1anuel/tube2rtsp/main/icon.png</Icon>
+  <ExtraParams>--restart unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="WebUI" Target="8080" Default="8080" Mode="tcp" Description="WebUI-Port (http://[IP]:8080/). Bei Änderung auch WEBUI_PORT und das Container-Portziel anpassen." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="RTSP" Target="8554" Default="8554" Mode="tcp" Description="RTSP-Port für rtsp://[IP]:8554/mix und rtsp://[IP]:8554/site-&lt;slug&gt;. Bei Änderung auch RTSP_PORT und das Container-Portziel anpassen." Type="Port" Display="always" Required="true" Mask="false">8554</Config>
+  <Config Name="AppData" Target="/config" Default="/mnt/user/appdata/tube2rtsp" Mode="rw" Description="Konfiguration, Verlauf, Vorrats-Cache und optionale private Adapter (adapters/)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/tube2rtsp</Config>
+  <Config Name="WebUI_PORT" Target="WEBUI_PORT" Default="8080" Mode="" Description="Interner WebUI-Port (muss zum Port-Mapping/Container-Port passen)." Type="Variable" Display="advanced" Required="false" Mask="false">8080</Config>
+  <Config Name="RTSP_PORT" Target="RTSP_PORT" Default="8554" Mode="" Description="Interner RTSP-Port (muss zum Port-Mapping/Container-Port passen)." Type="Variable" Display="advanced" Required="false" Mask="false">8554</Config>
+</Container>

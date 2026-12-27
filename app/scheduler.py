@@ -1,0 +1,282 @@
+"""Playlist-Logik: Listen nachladen, zuletzt Gespieltes überspringen, Fehler verwalten."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import OrderedDict, deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import adapters
+from .adapters import AdapterError, VideoItem
+from .config import HISTORY_FILE, ConfigStore
+from .util import atomic_write_json, read_json
+
+log = logging.getLogger("tube2rtsp.scheduler")
+
+MAX_PAGES_PER_PICK = 8          # so viele Listenseiten pro Auswahl maximal scannen
+MAX_PAGE_NUMBER = 2000          # Schutz vor Endlosschleifen bei riesigen Listen
+
+
+@dataclass
+class SiteRuntime:
+    history: "OrderedDict[str, float]" = field(default_factory=OrderedDict)  # id -> Zeitpunkt (älteste zuerst)
+    failed: dict[str, tuple[int, float]] = field(default_factory=dict)       # id -> (Anzahl, Zeitpunkt)
+    upcoming: deque[VideoItem] = field(default_factory=deque)
+    upcoming_ids: set[str] = field(default_factory=set)
+    next_page: int = 1
+    last_refresh: float = 0.0
+    last_error: str = ""
+    last_success: float = 0.0
+    picks: int = 0
+
+
+class PlaylistManager:
+    def __init__(self, store: ConfigStore, history_file: Path | None = None) -> None:
+        self.store = store
+        self.history_file = history_file or HISTORY_FILE
+        self.runtimes: dict[str, SiteRuntime] = {}
+        self.in_use: set[str] = set()
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._history_loaded = False
+
+    # ------------------------------------------------------------------ Setup / Historie
+    def ensure_loaded(self) -> None:
+        if self._history_loaded:
+            return
+        self._history_loaded = True
+        raw = read_json(self.history_file, {}) or {}
+        if isinstance(raw, dict):
+            for site in self.store.sites:
+                rt = self.runtime(site["id"])
+                entries = raw.get(site["id"]) or []
+                if isinstance(entries, list):
+                    for pair in entries:
+                        try:
+                            vid, ts = str(pair[0]), float(pair[1])
+                        except Exception:
+                            continue
+                        rt.history[vid] = ts
+                    self._trim_history(rt)
+        self._save_history()
+
+    def _save_history(self) -> None:
+        data: dict[str, list[list[Any]]] = {}
+        for site in self.store.sites:
+            rt = self.runtime(site["id"])
+            if rt.history:
+                data[site["id"]] = [[vid, ts] for vid, ts in rt.history.items()]
+        try:
+            atomic_write_json(self.history_file, data)
+        except Exception as exc:  # pragma: no cover
+            log.warning("Verlauf konnte nicht gespeichert werden: %s", exc)
+
+    def _trim_history(self, rt: SiteRuntime) -> None:
+        limit = int(self.store.settings.get("history_size", 150))
+        while len(rt.history) > limit:
+            rt.history.popitem(last=False)
+
+    def runtime(self, site_id: str) -> SiteRuntime:
+        rt = self.runtimes.get(site_id)
+        if rt is None:
+            rt = SiteRuntime()
+            self.runtimes[site_id] = rt
+        return rt
+
+    def _lock(self, site_id: str) -> asyncio.Lock:
+        lock = self._locks.get(site_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[site_id] = lock
+        return lock
+
+    # ------------------------------------------------------------------ Verwalten
+    def remove_site(self, site_id: str) -> None:
+        self.runtimes.pop(site_id, None)
+        self._locks.pop(site_id, None)
+        prefix = f"{site_id}:"
+        self.in_use = {u for u in self.in_use if not u.startswith(prefix)}
+        self._save_history()
+
+    async def reset_site(self, site_id: str, clear_history: bool = False) -> None:
+        async with self._lock(site_id):
+            rt = self.runtime(site_id)
+            rt.upcoming.clear()
+            rt.upcoming_ids.clear()
+            rt.next_page = 1
+            rt.last_refresh = 0.0
+            rt.failed.clear()
+            if clear_history:
+                rt.history.clear()
+        self._save_history()
+
+    async def reset_all(self) -> None:
+        for site in self.store.sites:
+            await self.reset_site(site["id"], clear_history=False)
+
+    def release(self, uid: str) -> None:
+        self.in_use.discard(uid)
+
+    def release_many(self, uids: set[str] | list[str]) -> None:
+        for uid in list(uids):
+            self.in_use.discard(uid)
+
+    def mark_played(self, item: VideoItem) -> None:
+        rt = self.runtime(item.site_id)
+        now = time.time()
+        rt.history[item.id] = now
+        rt.history.move_to_end(item.id)
+        self._trim_history(rt)
+        rt.failed.pop(item.id, None)
+        rt.picks += 1
+        self.in_use.discard(item.uid)
+        self._save_history()
+
+    def mark_failed(self, item: VideoItem, error: str = "") -> None:
+        rt = self.runtime(item.site_id)
+        count, _ = rt.failed.get(item.id, (0, 0.0))
+        rt.failed[item.id] = (count + 1, time.time())
+        rt.last_error = error or rt.last_error
+        self.in_use.discard(item.uid)
+        if len(rt.failed) > 500:
+            # die ältesten Fehlschläge vergessen
+            for vid, _ in sorted(rt.failed.items(), key=lambda kv: kv[1][1])[: len(rt.failed) - 400]:
+                rt.failed.pop(vid, None)
+
+    @staticmethod
+    def _is_failed(rt: SiteRuntime, vid: str) -> bool:
+        entry = rt.failed.get(vid)
+        if not entry:
+            return False
+        count, ts = entry
+        backoff = 600.0 if count <= 1 else (1800.0 if count == 2 else 3600.0)
+        if time.time() - ts >= backoff:
+            rt.failed.pop(vid, None)
+            return False
+        return True
+
+    # ------------------------------------------------------------------ Auswahl
+    async def pick_for_site(self, site: dict[str, Any]) -> VideoItem | None:
+        """Nächstes noch nicht (kürzlich) gespieltes Video einer Seite wählen.
+
+        Gibt None zurück, wenn gerade keins verfügbar ist (Fehler, Liste leer, alles in Benutzung).
+        """
+        self.ensure_loaded()
+        site_id = site["id"]
+        rt = self.runtime(site_id)
+        settings = self.store.settings
+        refresh_interval = float(settings.get("refresh_interval", 600))
+        adapter = adapters.get_adapter(site)
+        sort_key = site.get("sort") or (adapters.adapter_sorts(site) or [{"key": ""}])[0]["key"]
+
+        async with self._lock(site_id):
+            self._trim_history(rt)
+            now = time.time()
+            if rt.last_refresh <= 0 or now - rt.last_refresh >= refresh_interval:
+                # Neuer Durchlauf: oben in der aktuellen Sortierung beginnen.
+                rt.upcoming.clear()
+                rt.upcoming_ids.clear()
+                rt.next_page = 1
+                rt.last_refresh = now
+                log.debug("%s: Liste wird neu geladen (Sortierung %s)", site["name"], sort_key)
+
+            fallback: list[VideoItem] = []
+            pages_fetched = 0
+            wraps = 0
+            errors = 0
+
+            while True:
+                # 1) Vorhandene Kandidaten prüfen
+                while rt.upcoming:
+                    it = rt.upcoming.popleft()
+                    rt.upcoming_ids.discard(it.id)
+                    if it.id in rt.history:
+                        fallback.append(it)
+                        continue
+                    if self._is_failed(rt, it.id):
+                        continue
+                    if it.uid in self.in_use:
+                        fallback.append(it)
+                        continue
+                    return self._take(rt, it)
+
+                if pages_fetched >= MAX_PAGES_PER_PICK or wraps >= 2:
+                    break
+
+                # 2) Nächste Listenseite holen
+                page = rt.next_page
+                if page > MAX_PAGE_NUMBER:
+                    rt.next_page = 1
+                    wraps += 1
+                    continue
+                try:
+                    items = await adapter.list_page(site, sort_key, page)
+                except Exception as exc:
+                    errors += 1
+                    msg = str(exc) or exc.__class__.__name__
+                    if errors == 1:
+                        log.warning("%s: Listenseite %s fehlgeschlagen: %s", site["name"], page, msg)
+                    rt.last_error = msg
+                    if errors >= 2:
+                        break
+                    await asyncio.sleep(0.5)
+                    continue
+                pages_fetched += 1
+                rt.last_success = time.time()
+                rt.last_error = ""
+                if not items:
+                    if page <= 1:
+                        # Seite 1 leer: nichts spielbar
+                        break
+                    # Listenende erreicht → wieder von vorn
+                    rt.next_page = 1
+                    wraps += 1
+                    rt.last_refresh = time.time()
+                    rt.upcoming.clear()
+                    rt.upcoming_ids.clear()
+                    continue
+                rt.next_page = page + 1
+                for it in items:
+                    if it.id in rt.upcoming_ids:
+                        continue
+                    rt.upcoming.append(it)
+                    rt.upcoming_ids.add(it.id)
+
+            # 3) Nichts Neues gefunden → wiederholen (älteste/bereits gespielte Kandidaten freigeben)
+            for it in fallback:
+                if self._is_failed(rt, it.id):
+                    continue
+                if it.uid in self.in_use:
+                    continue
+                rt.history.pop(it.id, None)
+                log.debug("%s: Wiederholung erlaubt für %s", site["name"], it.title[:60])
+                return self._take(rt, it)
+            return None
+
+    def _take(self, rt: SiteRuntime, item: VideoItem) -> VideoItem:
+        self.in_use.add(item.uid)
+        rt.history[item.id] = time.time()
+        rt.history.move_to_end(item.id)
+        self._trim_history(rt)
+        rt.failed.pop(item.id, None)
+        rt.picks += 1
+        self._save_history()
+        return item
+
+    # ------------------------------------------------------------------ Status
+    def site_status(self, site: dict[str, Any]) -> dict[str, Any]:
+        rt = self.runtime(site["id"])
+        now = time.time()
+        last_refresh = int(now - rt.last_refresh) if rt.last_refresh else None
+        return {
+            "history_count": len(rt.history),
+            "queued": len(rt.upcoming),
+            "next_page": rt.next_page,
+            "last_refresh_age": last_refresh,
+            "failed_count": len(rt.failed),
+            "last_error": rt.last_error,
+            "picks": rt.picks,
+            "in_use": sum(1 for u in self.in_use if u.startswith(f"{site['id']}:")),
+        }

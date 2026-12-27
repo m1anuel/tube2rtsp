@@ -1,0 +1,632 @@
+"""FastAPI-Backend + WebUI für tube2rtsp."""
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import re
+import shutil
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import uvicorn
+from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import adapters
+from .adapters import ADAPTER_INFO, ADAPTER_ORDER, HTML_TEMPLATES, AdapterError
+from .config import (
+    CACHE_DIR,
+    CONFIG_DIR,
+    DEFAULT_SETTINGS,
+    QUALITY_CHOICES,
+    SITE_PATH_PREFIX,
+    SLUG_RE,
+    ConfigStore,
+    site_path,
+)
+from .playout import MIX_STREAM, MediaMTX, WorkerError, WorkerManager
+from .scheduler import PlaylistManager
+from .util import clamp_int, setup_logging, slugify
+
+RING = setup_logging()
+log = logging.getLogger("tube2rtsp.main")
+
+STATIC_DIR = Path(__file__).parent / "static"
+APP_VERSION = "1.4.0"
+WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
+RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
+
+
+# ============================================================================ Validierung
+def _check_http_url(url: str, field: str, allow_empty: bool = False) -> str:
+    url = (url or "").strip().rstrip("/")
+    if not url:
+        if allow_empty:
+            return ""
+        raise HTTPException(status_code=400, detail=f"{field}: URL fehlt")
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or not p.netloc:
+        raise HTTPException(status_code=400, detail=f"{field}: ungültige URL (http:// oder https:// erwartet)")
+    return url
+
+
+def _check_template(template: str, base_url: str, field: str) -> str:
+    template = (template or "").strip()
+    if not template:
+        return ""
+    if "{base}" in template:
+        if not base_url:
+            raise HTTPException(status_code=400, detail=f"{field}: nutzt {{base}}, aber Basis-URL ist leer")
+        return template
+    if template.startswith(("http://", "https://")):
+        return template
+    if template.startswith("/") and base_url:
+        return template
+    raise HTTPException(
+        status_code=400,
+        detail=f"{field}: muss mit http(s)://, {{base}} oder / beginnen",
+    )
+
+
+def _norm_sorts(raw: Any, base_url: str, prefix: str) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        raw = []
+    sorts: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for i, s in enumerate(raw):
+        if not isinstance(s, dict):
+            continue
+        label = str(s.get("label") or "").strip()[:80] or f"Sortierung {i + 1}"
+        key = str(s.get("key") or "").strip().lower()
+        if not key:
+            key = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or f"sort-{i + 1}"
+        key = re.sub(r"[^a-z0-9-]", "-", key)[:40].strip("-") or f"sort-{i + 1}"
+        base_key = key
+        n = 2
+        while key in seen:
+            key = f"{base_key}-{n}"
+            n += 1
+        seen.add(key)
+        url = _check_template(str(s.get("url") or ""), base_url, f"{prefix} '{label}': Listen-URL")
+        first_url = _check_template(str(s.get("first_url") or ""), base_url, f"{prefix} '{label}': Erste Seite")
+        if not url and not first_url:
+            raise HTTPException(status_code=400, detail=f"{prefix} '{label}': Listen-URL fehlt")
+        sorts.append({"key": key, "label": label, "url": url, "first_url": first_url})
+    if not sorts:
+        raise HTTPException(status_code=400, detail="Mindestens eine Sortierung mit Listen-URL angeben.")
+    return sorts
+
+
+def _norm_config(adapter: str, raw_config: Any, base_url: str) -> dict[str, Any]:
+    cfg = raw_config if isinstance(raw_config, dict) else {}
+    if adapters.is_builtin_adapter(adapter):
+        return {}
+    if adapter == "html":
+        sorts = _norm_sorts(cfg.get("sorts"), base_url, "Sortierung")
+        item_selector = str(cfg.get("item_selector") or "").strip()
+        if not item_selector:
+            raise HTTPException(status_code=400, detail="CSS-Selektor für die Video-Elemente fehlt.")
+        resolve_type = str(cfg.get("resolve_type") or "regex").strip().lower()
+        if resolve_type not in ("regex", "ytdlp"):
+            resolve_type = "regex"
+        raw_patterns = cfg.get("patterns") if isinstance(cfg.get("patterns"), list) else []
+        patterns: list[dict[str, str]] = []
+        for i, p in enumerate(raw_patterns):
+            if not isinstance(p, dict):
+                continue
+            regex = str(p.get("regex") or "").strip()
+            if not regex:
+                continue
+            try:
+                re.compile(regex, flags=re.I | re.S)
+            except re.error as exc:
+                raise HTTPException(status_code=400, detail=f"Regex-Muster {i + 1} ist ungültig: {exc}") from exc
+            quality = str(p.get("quality") or "high").strip().lower()
+            if quality not in ("high", "low"):
+                quality = "high"
+            patterns.append({
+                "label": str(p.get("label") or "").strip()[:60] or f"Muster {i + 1}",
+                "quality": quality,
+                "regex": regex,
+            })
+        if resolve_type == "regex" and not patterns:
+            raise HTTPException(
+                status_code=400,
+                detail="Mindestens ein Regex-Muster für die Video-URL angeben (oder Auflösung auf yt-dlp stellen).",
+            )
+        return {
+            "sorts": sorts,
+            "item_selector": item_selector,
+            "link_selector": str(cfg.get("link_selector") or "a").strip(),
+            "link_attr": str(cfg.get("link_attr") or "href").strip() or "href",
+            "title_selector": str(cfg.get("title_selector") or "").strip(),
+            "duration_selector": str(cfg.get("duration_selector") or "").strip(),
+            "resolve_type": resolve_type,
+            "patterns": patterns,
+            "ytdlp_format": str(cfg.get("ytdlp_format") or "").strip(),
+            "ytdlp_impersonate": bool(cfg.get("ytdlp_impersonate")),
+        }
+    if adapter == "ytdlp":
+        sorts = _norm_sorts(cfg.get("sorts"), base_url, "Sortierung")
+        impersonate = cfg.get("impersonate")
+        if isinstance(impersonate, bool):
+            impersonate = "chrome" if impersonate else ""
+        impersonate = str(impersonate or "").strip().lower()
+        if impersonate not in ("", "chrome"):
+            impersonate = "chrome" if impersonate not in ("", "false", "0", "nein", "no") else ""
+        return {
+            "sorts": sorts,
+            "format": str(cfg.get("format") or "").strip(),
+            "impersonate": impersonate,
+        }
+    raise HTTPException(status_code=400, detail=f"Unbekannter Adapter-Typ: {adapter}")
+
+
+def normalize_site_payload(draft: dict[str, Any], existing: dict[str, Any] | None = None) -> dict[str, Any]:
+    if not isinstance(draft, dict):
+        raise HTTPException(status_code=400, detail="Ungültige Anfrage")
+    name = str(draft.get("name") or "").strip()[:80]
+    if not name:
+        raise HTTPException(status_code=400, detail="Name fehlt.")
+    adapter = str(draft.get("adapter") or "").strip()
+    if adapter not in adapters.available_adapters():
+        raise HTTPException(status_code=400, detail="Unbekannter Adapter-Typ.")
+    base_url = str(draft.get("base_url") or "").strip().rstrip("/")
+    is_builtin = adapters.is_builtin_adapter(adapter)
+    if is_builtin and not base_url:
+        base_url = ADAPTER_INFO.get(adapter, {}).get("base_url", "")
+    base_url = _check_http_url(base_url, "Basis-URL", allow_empty=(not is_builtin))
+    config = _norm_config(adapter, draft.get("config"), base_url)
+    slug_in = str(draft.get("slug") or "").strip().lower()
+    if slug_in and not SLUG_RE.match(slug_in):
+        raise HTTPException(
+            status_code=400,
+            detail="Slug: nur Kleinbuchstaben, Ziffern und Bindestriche (max. 31 Zeichen, beginnend mit Buchstabe/Ziffer).",
+        )
+    slug = slug_in or slugify(name)
+    count = clamp_int(draft.get("count_before_switch", 3), 1, 999, 3)
+    enabled = bool(draft.get("enabled", True))
+    temp = {
+        "id": (existing or {}).get("id") or "draft",
+        "name": name,
+        "slug": slug,
+        "adapter": adapter,
+        "base_url": base_url,
+        "sort": str(draft.get("sort") or "").strip(),
+        "count_before_switch": count,
+        "enabled": enabled,
+        "config": config,
+    }
+    sorts = adapters.adapter_sorts(temp)
+    keys = [s["key"] for s in sorts]
+    sort = temp["sort"]
+    if not sort:
+        sort = keys[0] if keys else ""
+    if keys and sort not in keys:
+        # z. B. nach Sortierungs-Wechsel: auf erste gültige Sortierung zurückfallen
+        sort = keys[0]
+    if not keys:
+        raise HTTPException(status_code=400, detail="Keine Sortierung verfügbar – bitte Listen-URLs prüfen.")
+    temp["sort"] = sort
+    return {
+        "name": name,
+        "slug": slug,
+        "adapter": adapter,
+        "enabled": enabled,
+        "base_url": base_url,
+        "sort": sort,
+        "count_before_switch": count,
+        "config": config,
+    }
+
+
+def _public_settings(store: ConfigStore) -> dict[str, Any]:
+    out = dict(store.settings)
+    out["rtsp_port"] = RTSP_PORT_ENV
+    return out
+
+
+def _site_public_basic(site: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": site["id"],
+        "name": site["name"],
+        "slug": site["slug"],
+        "adapter": site["adapter"],
+        "enabled": site["enabled"],
+        "base_url": site["base_url"],
+        "sort": site["sort"],
+        "count_before_switch": site["count_before_switch"],
+        "order": site["order"],
+        "config": site["config"],
+        "path": site_path(site),
+        "sorts": adapters.adapter_sorts(site),
+    }
+
+
+def _require_local(request: Request) -> None:
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(status_code=403, detail="Nur lokal im Container erlaubt")
+
+
+# ============================================================================ Status
+async def build_status() -> dict[str, Any]:
+    store: ConfigStore = app.state.store
+    scheduler: PlaylistManager = app.state.scheduler
+    manager: WorkerManager = app.state.manager
+    mtx: MediaMTX = app.state.mtx
+    snap = await mtx.paths_snapshot()
+    mix_status = manager.worker_status(MIX_STREAM)
+    if (
+        mix_status is not None
+        and store.settings.get("mix_on_demand", True)
+        and not mix_status.get("running", True)
+    ):
+        # Beendeter On-Demand-Mix gilt sofort wieder als bereit (idle), nicht als gestoppt/Fehler.
+        mix_status = None
+    if mix_status is None:
+        if not store.settings.get("mix_enabled", True):
+            mix_state = "disabled"
+        elif store.settings.get("mix_on_demand", True):
+            mix_state = "idle"
+        else:
+            mix_state = "stopped"
+        mix_status = {
+            "name": MIX_STREAM, "kind": "mix", "status": mix_state,
+            "current": None, "pending": [], "prefetch": None, "cycle": None, "detail": "", "last_error": "",
+            "played_count": 0, "failed_count": 0,
+        }
+    mix_info = snap.get(MIX_STREAM, {})
+    mix_status["readers"] = int(mix_info.get("readers", 0))
+    mix_status["live"] = bool(mix_info.get("live", False))
+    sites_out: list[dict[str, Any]] = []
+    for site in store.sorted_sites():
+        path = site_path(site)
+        ws = manager.worker_status(path)
+        if ws is None:
+            ws = {
+                "name": path, "kind": "site", "site_id": site["id"], "on_demand": True,
+                "status": "idle" if site.get("enabled", True) else "disabled",
+                "current": None, "pending": [], "prefetch": None, "cycle": None,
+                "detail": "", "last_error": "", "played_count": 0, "failed_count": 0,
+            }
+        pinfo = snap.get(path, {})
+        ws["readers"] = int(pinfo.get("readers", 0))
+        ws["live"] = bool(pinfo.get("live", False))
+        item = _site_public_basic(site)
+        item["runtime"] = scheduler.site_status(site)
+        item["preload"] = manager.preloader.site_status(site["id"])
+        item["stream"] = ws
+        sites_out.append(item)
+    return {
+        "time": time.time(),
+        "version": APP_VERSION,
+        "mediamtx": {"running": mtx.is_alive()},
+        "settings": _public_settings(store),
+        "rtsp": {"port": RTSP_PORT_ENV, "mix_path": MIX_STREAM},
+        "mix": mix_status,
+        "sites": sites_out,
+    }
+
+
+# ============================================================================ App
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    log.info("tube2rtsp %s startet (config=%s, rtsp=%s) …", APP_VERSION, CONFIG_DIR, RTSP_PORT_ENV)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(CACHE_DIR / "streams", ignore_errors=True)
+    with contextlib.suppress(Exception):
+        (CACHE_DIR / "slate" / "slate.ts").unlink()
+    store = ConfigStore()
+    store.settings["rtsp_port"] = RTSP_PORT_ENV
+    scheduler = PlaylistManager(store)
+    scheduler.ensure_loaded()
+    mtx = MediaMTX(CONFIG_DIR / "mediamtx.yml")
+    await mtx.start()
+    manager = WorkerManager(store, scheduler, mtx)
+    app.state.store = store
+    app.state.scheduler = scheduler
+    app.state.mtx = mtx
+    app.state.manager = manager
+    await manager.startup()
+    try:
+        yield
+    finally:
+        log.info("tube2rtsp wird beendet …")
+        with contextlib.suppress(Exception):
+            await manager.shutdown()
+        with contextlib.suppress(Exception):
+            await mtx.stop()
+        log.info("tube2rtsp beendet.")
+
+
+app = FastAPI(title="tube2rtsp", version=APP_VERSION, lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/favicon.ico")
+async def favicon() -> FileResponse:
+    return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
+
+@app.get("/api/health")
+async def health() -> dict[str, Any]:
+    return {"ok": True, "version": APP_VERSION}
+
+
+@app.get("/api/presets")
+async def presets() -> dict[str, Any]:
+    return {
+        "adapters": ADAPTER_INFO,
+        "html_templates": HTML_TEMPLATES,
+        "qualities": [
+            {"value": "best", "label": "Beste verfügbare Qualität"},
+            {"value": "1080", "label": "Max. 1080p"},
+            {"value": "720", "label": "Max. 720p"},
+            {"value": "480", "label": "Niedrig (≤480p / SD)"},
+        ],
+        "adapter_order": ADAPTER_ORDER,
+    }
+
+
+@app.get("/api/status")
+async def api_status() -> dict[str, Any]:
+    return await build_status()
+
+
+@app.get("/api/sites")
+async def api_sites() -> dict[str, Any]:
+    st = await build_status()
+    return {"sites": st["sites"]}
+
+
+@app.post("/api/sites")
+async def api_site_create(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    store: ConfigStore = app.state.store
+    manager: WorkerManager = app.state.manager
+    draft = normalize_site_payload(body)
+    site = store.add_site(draft)
+    await manager.on_site_added(site)
+    st = await build_status()
+    out = next((s for s in st["sites"] if s["id"] == site["id"]), _site_public_basic(site))
+    return {"ok": True, "site": out}
+
+
+@app.put("/api/sites/{site_id}")
+async def api_site_update(site_id: str, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    store: ConfigStore = app.state.store
+    scheduler: PlaylistManager = app.state.scheduler
+    manager: WorkerManager = app.state.manager
+    existing = store.get_site(site_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Seite nicht gefunden")
+    merged = dict(existing)
+    merged.update(body or {})
+    if "config" not in body:
+        merged["config"] = existing["config"]
+    norm = normalize_site_payload(merged, existing=existing)
+    old_slug = existing["slug"]
+    old_sort = existing["sort"]
+    old_enabled = bool(existing["enabled"])
+    changed_adapter = any(norm.get(k) != existing.get(k) for k in ("adapter", "config", "base_url"))
+    sort_changed = norm["sort"] != old_sort
+    site = store.update_site(site_id, norm)
+    if changed_adapter or sort_changed:
+        await scheduler.reset_site(site_id)
+    restart_worker = changed_adapter or sort_changed or old_slug != site["slug"]
+    if changed_adapter or sort_changed or old_enabled != bool(site.get("enabled", True)):
+        # Vorrat dieser Seite verwerfen und neu aufbauen (alte vorab geladene Videos passen nicht mehr)
+        manager.preloader.reset_site(site_id)
+    await manager.on_site_updated(site, old_slug=old_slug, restart_worker=restart_worker)
+    if not old_enabled and site.get("enabled", True):
+        await scheduler.reset_site(site_id)
+    st = await build_status()
+    out = next((s for s in st["sites"] if s["id"] == site["id"]), _site_public_basic(site))
+    return {"ok": True, "site": out}
+
+
+@app.delete("/api/sites/{site_id}")
+async def api_site_delete(site_id: str) -> dict[str, Any]:
+    store: ConfigStore = app.state.store
+    scheduler: PlaylistManager = app.state.scheduler
+    manager: WorkerManager = app.state.manager
+    site = store.get_site(site_id)
+    if not site:
+        raise HTTPException(status_code=404, detail="Seite nicht gefunden")
+    manager.preloader.reset_site(site_id)
+    await manager.on_site_deleted(site)
+    scheduler.remove_site(site_id)
+    store.delete_site(site_id)
+    manager.preloader.reset_site(site_id)
+    manager.kick()
+    return {"ok": True}
+
+
+@app.post("/api/sites/{site_id}/move")
+async def api_site_move(site_id: str, direction: str = Query(..., pattern="^(up|down)$")) -> dict[str, Any]:
+    store: ConfigStore = app.state.store
+    try:
+        store.move_site(site_id, direction)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Seite nicht gefunden") from exc
+    app.state.manager.kick()
+    st = await build_status()
+    return {"ok": True, "sites": st["sites"]}
+
+
+@app.post("/api/sites/{site_id}/refresh")
+async def api_site_refresh(site_id: str) -> dict[str, Any]:
+    store: ConfigStore = app.state.store
+    scheduler: PlaylistManager = app.state.scheduler
+    site = store.get_site(site_id)
+    if not site:
+        raise HTTPException(status_code=404, detail="Seite nicht gefunden")
+    await scheduler.reset_site(site_id)
+    app.state.manager.preloader.reset_site(site_id)
+    app.state.manager.kick()
+    return {"ok": True}
+
+
+@app.post("/api/playlists/refresh")
+async def api_refresh_all() -> dict[str, Any]:
+    await app.state.manager.refresh_playlists()
+    app.state.manager.kick()
+    return {"ok": True}
+
+
+@app.post("/api/sites/test")
+async def api_site_test(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Entwurf testen: Liste der gewählten Sortierung holen und erstes Video auflösen."""
+    draft = dict(body or {})
+    draft.setdefault("name", "Test")
+    try:
+        norm = normalize_site_payload(draft)
+    except HTTPException as exc:
+        return {"ok": False, "error": str(exc.detail), "items": []}
+    site = {**norm, "id": "test-site", "name": norm["name"] or "Test"}
+    sort_key = site["sort"]
+    result: dict[str, Any] = {
+        "ok": False, "items": [], "total": 0, "resolved": None, "resolve_error": "", "error": "",
+        "sort": sort_key,
+    }
+    try:
+        items = await adapters.list_page(site, sort_key, 1)
+    except Exception as exc:
+        result["error"] = str(exc) or exc.__class__.__name__
+        return result
+    result["total"] = len(items)
+    result["items"] = [it.to_dict() for it in items[:15]]
+    if not items:
+        result["error"] = ("Keine Videos gefunden – Selektoren/Listen-URL prüfen."
+                           if site["adapter"] == "html" else "Keine Videos auf der Liste gefunden.")
+        return result
+    try:
+        resolved = await adapters.resolve(site, items[0], app.state.store.settings)
+        result["resolved"] = {
+            "mode": resolved.mode, "url": resolved.url, "label": resolved.label,
+            "format": resolved.format, "impersonate": resolved.impersonate,
+        }
+        result["ok"] = True
+    except Exception as exc:
+        result["resolve_error"] = str(exc) or exc.__class__.__name__
+    return result
+
+
+@app.get("/api/settings")
+async def api_settings_get() -> dict[str, Any]:
+    return {"settings": _public_settings(app.state.store)}
+
+
+@app.put("/api/settings")
+async def api_settings_put(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    store: ConfigStore = app.state.store
+    old = dict(store.settings)
+    # rtsp_port darf nicht aus dem WebUI geändert werden
+    patch = {k: v for k, v in (body or {}).items() if k in DEFAULT_SETTINGS and k != "rtsp_port"}
+    new = store.update_settings(patch)
+    mix_mode_changed = any(
+        bool(old.get(k, True)) != bool(new.get(k, True)) for k in ("mix_enabled", "mix_on_demand")
+    )
+    if mix_mode_changed:
+        await app.state.manager.apply_mix_mode()
+    else:
+        app.state.manager.kick()
+    return {"ok": True, "settings": _public_settings(store)}
+
+
+@app.post("/api/streams/{name}/restart")
+async def api_stream_restart(name: str) -> dict[str, Any]:
+    if name != MIX_STREAM:
+        raise HTTPException(status_code=400, detail="Nur der Mix-Kanal kann neu gestartet werden.")
+    ok = await app.state.manager.restart_stream(name)
+    return {"ok": ok}
+
+
+@app.post("/api/mix/next-site")
+async def api_mix_next_site() -> dict[str, Any]:
+    res = await app.state.manager.skip_to_next_site()
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("detail") or "Seitenwechsel nicht möglich")
+    return res
+
+
+@app.post("/api/streams/{name}/skip")
+async def api_stream_skip(name: str) -> dict[str, Any]:
+    if name == MIX_STREAM:
+        res = await app.state.manager.skip_to_next_site()
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("detail") or "Seitenwechsel nicht möglich")
+        return res
+    if not name.startswith(SITE_PATH_PREFIX):
+        raise HTTPException(status_code=400, detail="Ungültiger Stream-Name")
+    ok = await app.state.manager.skip_on_demand(name)
+    if not ok:
+        raise HTTPException(status_code=409, detail="Stream läuft nicht (nur bei aktivem Zuschauer möglich).")
+    return {"ok": True}
+
+
+@app.post("/api/streams/{name}/stop")
+async def api_stream_stop(name: str) -> dict[str, Any]:
+    if name == MIX_STREAM or not name.startswith(SITE_PATH_PREFIX):
+        raise HTTPException(status_code=400, detail="Ungültiger Stream-Name")
+    stopped = await app.state.manager.stop_on_demand(name)
+    return {"ok": True, "stopped": stopped}
+
+
+@app.get("/api/logs")
+async def api_logs(limit: int = Query(250, ge=1, le=1200), level: str = Query("INFO")) -> dict[str, Any]:
+    min_level = logging.getLevelName(level.upper())
+    if not isinstance(min_level, int):
+        min_level = logging.INFO
+    entries = RING.tail(limit=limit, min_level=min_level)
+    return {"logs": entries}
+
+
+# ---------------------------------------------------------------------------- interne Endpunkte (nur localhost)
+@app.post("/api/internal/ondemand/start")
+async def internal_ondemand_start(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    _require_local(request)
+    path = str(body.get("path") or "")
+    manager: WorkerManager = app.state.manager
+    try:
+        await manager.ensure_on_demand(path)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Seite nicht gefunden") from exc
+    except WorkerError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    live = await manager.wait_path_live(path, timeout=22.0)
+    if not live:
+        st = manager.worker_status(path) or {}
+        err = st.get("last_error") or st.get("detail") or "Stream nicht rechtzeitig bereit"
+        log.warning("On-Demand-Start für %s fehlgeschlagen: %s", path, err)
+        raise HTTPException(status_code=504, detail=f"Stream nicht bereit: {err}")
+    return {"ok": True, "path": path}
+
+
+@app.post("/api/internal/ondemand/stop")
+async def internal_ondemand_stop(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    _require_local(request)
+    path = str(body.get("path") or "")
+    stopped = await app.state.manager.stop_on_demand(path)
+    return {"ok": True, "stopped": stopped}
+
+
+@app.get("/api/internal/ondemand/check")
+async def internal_ondemand_check(request: Request, path: str = Query(...)) -> dict[str, Any]:
+    _require_local(request)
+    return {"running": app.state.manager.worker_running(path)}
+
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=WEBUI_PORT, log_level="info", access_log=False)

@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+*.log
+# lokale Testartefakte
+tests/tmp/
+data/
+# private Adapter / Zugangsdaten / Runtime-Konfiguration – niemals ins öffentliche Repo
+private/
+adapters/
+config.json
+history.json
+*.private.py

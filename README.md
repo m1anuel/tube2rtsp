@@ -1,0 +1,114 @@
+# RTSP Video Channel
+
+Turns videos from web pages into a continuous RTSP channel for a home network. A mix channel
+rotates through configured sites, and each site can also expose its own on-demand RTSP channel.
+A web UI manages sites, sort orders, playback settings, background preloading, and logs.
+
+## Features
+
+- **Mix channel** at `rtsp://<host>:<rtsp-port>/mix`: plays active sites in order and switches to
+  the next site after a configurable number of videos. With the on-demand switch enabled (default)
+  it starts when a client connects and stops after about 15 seconds without readers; disable the
+  switch to keep it running continuously.
+- **Per-site channels** at `rtsp://<host>:<rtsp-port>/site-<slug>`: start when a client connects
+  and stop automatically when nobody is watching.
+- **Web UI** at `http://<host>:<web-port>/`: add, edit, remove, reorder, enable, and test sites;
+  choose sort orders and videos per site; view live status and logs.
+- **Background preload and pre-testing**: upcoming videos are resolved, downloaded, and
+  validated in advance, so playback can start from a ready pool after a short remux.
+- **No preconfigured sites**: a fresh installation starts with an empty site list.
+
+## Deployment
+
+The container image, ports, and volumes are deployment-specific:
+
+- Publish a web UI port mapped to the internal web port, and an RTSP port mapped to the internal
+  RTSP port.
+- Mount a persistent configuration volume.
+- Set environment variables for the internal web and RTSP ports if they differ from defaults.
+
+Deployment templates and helper scripts are included in this repository. The helper script pulls
+the image, installs the deployment template when a supported template directory is present, and
+starts the container; replace image names, hosts, and volume paths with values for your
+environment. Configuration data and optional private adapters are not part of the repository or
+image, so restore them from a backup if you move to a new host.
+
+## RTSP usage
+
+Point any RTSP client or recorder at the mix channel or at a per-site channel. Replace `<host>`
+and `<rtsp-port>` with your deployment values. The mix channel runs continuously while enabled
+(configurable).
+
+Video is passed through without re-encoding where possible; unsupported codecs can optionally
+be converted to H.264. Resolution may change between videos; audio is normalized to stereo AAC.
+The stream stays connected across videos.
+
+## Sites and adapters
+
+Each site has a name, a URL-friendly slug, an adapter type, a base URL, a sort order, a count of
+videos before the mix switches to the next site, and an enabled switch. The test action fetches
+the first list page for the selected sort order and resolves the first video.
+
+Two generic adapters are included:
+
+- **Custom HTML page**: list URLs per sort order with base and page placeholders, CSS selectors
+  for items, links, title, and duration, and either regex patterns for the video URL on the
+  detail page or resolution through an external downloader.
+- **Downloader (generic)**: list URLs per sort order resolved by the downloader, with optional
+  format selection and browser impersonation.
+
+Additional private adapters can be placed in an optional adapter directory inside the
+configuration volume. They are loaded at startup and are not part of the repository or image.
+They provide list and resolve functions and register themselves with a label, base URL, default
+sort order, and description.
+
+## Playback behavior
+
+- Sites rotate in order after the configured video count; failing or empty sites are skipped.
+- Lists refresh on a configurable interval; recently played videos per site are skipped; failed
+  sources are retried with exponential backoff.
+- Preloading keeps a configurable number of ready videos per site. Large files are fetched in
+  parallel parts when the source supports it. Unplayable entries are skipped before they reach
+  playback. The ready pool has a fixed size cap and refills as videos are consumed. The web UI
+  shows pool status per site.
+- The pool fills after startup; slow sources may take a while until the first ready item exists.
+
+## Settings
+
+| Setting | Purpose |
+|---|---|
+| Video quality | Preferred or maximum quality |
+| List refresh interval | Restart selection from the top of the chosen sort order |
+| History size | Recently played videos per site to skip |
+| Preload pool size | Ready videos per site; zero disables the pool |
+| Mix channel enabled | Make the mix channel available |
+| Mix channel on demand | Start the mix channel only on RTSP access and stop it when idle; disable for an always-on mix |
+| Preload enabled | Preload and pre-test upcoming videos |
+| Codec fallback to H.264 | Convert unsupported video codecs |
+| RTSP port | Display only; set through the deployment environment |
+
+## Web UI actions
+
+- **Next site** on the mix channel jumps to the next active site immediately while the mix is
+  running; the stream restarts and clients may need to reconnect.
+- **Restart mix** restarts the mix channel while it is running.
+- **Reload lists** clears list caches and preload pools.
+- Per site: test, reload list, next video (only while that site's stream is running; restarts
+  the stream), stop stream, edit, delete.
+
+## Architecture
+
+A web backend serves the UI and API and manages configuration. A playlist scheduler handles site
+rotation, history, and retries. Background preload workers download and validate upcoming
+videos. Stream workers prepare each video, and a long-running publisher pushes a continuous
+MPEG-TS stream to an RTSP server. A short slate and filler loop keep the stream alive while no
+real video is ready. Temporary downloads and cache files are cleaned automatically.
+
+## Limitations
+
+- Publicly accessible sources only; DRM-protected streams are not supported.
+- Some sites use browser challenges; page fetching uses browser-like TLS fingerprints. Layout
+  changes can break selectors or patterns; use the adapter test action.
+- Only use content you are allowed to access and record on your own network.
+- The repository and image contain no site lists or private adapters; those live only in the
+  configuration volume.

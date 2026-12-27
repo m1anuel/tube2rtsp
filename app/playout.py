@@ -1,0 +1,2050 @@
+"""Playout: MediaMTX-Steuerung, Stream-Worker (Download, Remux, RTSP-Publisher)."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import re
+import shutil
+import sys
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+from . import adapters
+from .adapters import ResolvedStream, VideoItem
+from .config import CACHE_DIR, ConfigStore, SITE_PATH_PREFIX, site_path
+from .scheduler import PlaylistManager
+from .util import fmt_duration, human_bytes
+
+log = logging.getLogger("tube2rtsp.playout")
+
+FFMPEG = os.environ.get("FFMPEG_BIN", "ffmpeg")
+FFPROBE = os.environ.get("FFPROBE_BIN", "ffprobe")
+MEDIAMTX_BIN = os.environ.get("MEDIAMTX_BIN", "mediamtx")
+MEDIAMTX_API = os.environ.get("MEDIAMTX_API", "http://127.0.0.1:9997").rstrip("/")
+RTSP_PORT = int(os.environ.get("RTSP_PORT", "8554"))
+RTSP_LOCAL_BASE = f"rtsp://127.0.0.1:{RTSP_PORT}"
+ONDEMAND_CMD = os.environ.get("ONDEMAND_CMD", "python3 /app/scripts/ondemand.py")
+
+MIX_STREAM = "mix"
+PRELOAD_DIR = CACHE_DIR / "preload"
+PRELOAD_MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
+SLATE_DURATION = 1.8
+GAP = 0.25
+CHUNK = 262144
+SLATE_TITLES = {"title": "Warte auf nächstes Video …", "system": True}
+
+FFMPEG_WARN_WORDS = ("error", "failed", "invalid", "unable", "cannot", "refused", "broken", "timestamp", "non-monotonous")
+
+
+@dataclass
+class Segment:
+    uid: str
+    info: dict[str, Any]
+    ts_path: str
+    duration: float
+    next_offset: float
+
+
+class PublisherStopped(Exception):
+    """Publisher ist nicht mehr verbunden (z. B. On-Demand ohne Zuschauer beendet)."""
+
+
+class WorkerError(Exception):
+    pass
+
+
+# ============================================================================ MediaMTX
+class MediaMTX:
+    def __init__(self, config_path: Path) -> None:
+        self.config_path = config_path
+        self.proc: asyncio.subprocess.Process | None = None
+        self.stderr_task: asyncio.Task | None = None
+        self.client = httpx.AsyncClient(base_url=MEDIAMTX_API, timeout=httpx.Timeout(8.0, connect=3.0))
+        self._stopping = False
+
+    def write_config(self) -> None:
+        cfg = f"""# Automatisch erzeugt von tube2rtsp
+logLevel: info
+logDestinations: [stdout]
+# Lange Timeouts: zwischen Startbild und erstem Video (oder bei langsamen Downloads)
+# darf der Publisher auch mal > 20 s keine Pakete senden, ohne getrennt zu werden.
+readTimeout: 1800s
+writeTimeout: 1800s
+api: yes
+apiAddress: 127.0.0.1:9997
+rtsp: yes
+rtspTransports: [tcp, udp]
+rtspAddress: :{RTSP_PORT}
+rtmp: no
+hls: no
+webrtc: no
+srt: no
+moq: no
+metrics: no
+pprof: no
+playback: no
+
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: publish
+      - action: read
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: api
+
+paths:
+  {MIX_STREAM}:
+    source: publisher
+"""
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        self.config_path.write_text(cfg, encoding="utf-8")
+
+    async def start(self) -> None:
+        self._stopping = False
+        self.write_config()
+        self.proc = await asyncio.create_subprocess_exec(
+            MEDIAMTX_BIN,
+            str(self.config_path),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        self.stderr_task = asyncio.create_task(self._pump_stderr(self.proc), name="mediamtx-stderr")
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            if self.proc.returncode is not None:
+                raise RuntimeError(f"MediaMTX wurde sofort beendet (Code {self.proc.returncode})")
+            try:
+                r = await self.client.get("/v3/config/global/get")
+                if r.status_code == 200:
+                    log.info("MediaMTX läuft (API erreichbar auf %s)", MEDIAMTX_API)
+                    return
+            except Exception:
+                pass
+            await asyncio.sleep(0.2)
+        raise RuntimeError("MediaMTX-API nicht erreichbar")
+
+    async def _pump_stderr(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stderr is not None
+        try:
+            while True:
+                raw = await proc.stderr.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                low = line.lower()
+                if "err" in low or "fatal" in low or "warn" in low:
+                    log.warning("[mediamtx] %s", line[:400])
+                else:
+                    log.debug("[mediamtx] %s", line[:400])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+    def is_alive(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+    async def stop(self) -> None:
+        self._stopping = True
+        proc = self.proc
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=6.0)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
+        if self.stderr_task is not None:
+            self.stderr_task.cancel()
+            with contextlib.suppress(Exception):
+                await self.stderr_task
+            self.stderr_task = None
+        with contextlib.suppress(Exception):
+            await self.client.aclose()
+
+    # ------------------------------------------------------------------ API-Helfer
+    async def add_or_patch_path(self, name: str, cfg: dict[str, Any]) -> bool:
+        try:
+            r = await self.client.post(f"/v3/config/paths/add/{name}", json=cfg)
+            if r.status_code == 200:
+                return True
+            if r.status_code in (400, 409):
+                r = await self.client.patch(f"/v3/config/paths/patch/{name}", json=cfg)
+                if r.status_code == 200:
+                    return True
+            log.warning("MediaMTX-Pfad %s konnte nicht angelegt werden: HTTP %s %s", name, r.status_code, r.text[:200])
+            return False
+        except Exception as exc:
+            log.warning("MediaMTX-API-Fehler beim Anlegen von %s: %s", name, exc)
+            return False
+
+    async def delete_path(self, name: str) -> None:
+        try:
+            r = await self.client.delete(f"/v3/config/paths/delete/{name}")
+            if r.status_code not in (200, 404):
+                log.debug("MediaMTX-Pfad %s löschen: HTTP %s", name, r.status_code)
+        except Exception as exc:
+            log.debug("MediaMTX-API-Fehler beim Löschen von %s: %s", name, exc)
+
+    async def config_path_names(self) -> list[str]:
+        try:
+            r = await self.client.get("/v3/config/paths/list")
+            if r.status_code != 200:
+                return []
+            data = r.json()
+            items = data.get("items") if isinstance(data, dict) else data
+            return [str(i.get("name")) for i in (items or []) if isinstance(i, dict) and i.get("name")]
+        except Exception:
+            return []
+
+    async def path_info(self, name: str) -> dict[str, Any] | None:
+        try:
+            r = await self.client.get(f"/v3/paths/get/{name}")
+            if r.status_code != 200:
+                return None
+            data = r.json()
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    async def paths_snapshot(self) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        try:
+            r = await self.client.get("/v3/paths/list", params={"itemsPerPage": 100})
+            if r.status_code != 200:
+                return out
+            data = r.json()
+            items = data.get("items") if isinstance(data, dict) else data
+            for it in items or []:
+                if not isinstance(it, dict) or not it.get("name"):
+                    continue
+                name = str(it["name"])
+                source = it.get("source")
+                live = bool(it.get("ready")) or source is not None or bool(it.get("readyTime"))
+                readers = it.get("readerCount")
+                if readers is None:
+                    readers = len(it.get("readers") or [])
+                out[name] = {"live": live, "readers": int(readers or 0), "source": source}
+        except Exception:
+            pass
+        return out
+
+
+def path_is_live(info: dict[str, Any] | None) -> bool:
+    if not info:
+        return False
+    source = info.get("source")
+    return bool(info.get("ready")) or source is not None or bool(info.get("readyTime"))
+
+
+# ============================================================================ Worker
+class StreamWorker:
+    def __init__(
+        self,
+        manager: "WorkerManager",
+        name: str,
+        kind: str,
+        site_id: str | None = None,
+        on_demand: bool = False,
+        start_site_id: str | None = None,
+    ) -> None:
+        self.manager = manager
+        self.store: ConfigStore = manager.store
+        self.start_site_id = start_site_id
+        self.scheduler: PlaylistManager = manager.scheduler
+        self.name = name
+        self.kind = kind                  # "mix" | "site"
+        self.site_id = site_id
+        self.on_demand = on_demand
+        self.stop_event = asyncio.Event()
+        self.task: asyncio.Task | None = None
+        self.producer_task: asyncio.Task | None = None
+        self.filler_task: asyncio.Task | None = None
+        self._writing_seg: "Segment | None" = None
+        self._remuxing = False
+        self.proc: asyncio.subprocess.Process | None = None
+        self.proc_stderr_task: asyncio.Task | None = None
+        self.cache_dir = CACHE_DIR / "streams" / name
+        self.queue: "asyncio.Queue[Segment]" = asyncio.Queue(maxsize=2)
+        self.pending_infos: deque[dict[str, Any]] = deque()
+        self.seq = 0
+        self.next_offset = 0.0
+        self.held: set[str] = set()
+        self.failed_attempts = 0
+        self.mix_site_id: str | None = None
+        self.mix_videos_on_site = 0
+        self._cleanup_done = False
+        self._ffmpeg_lines: deque[str] = deque(maxlen=12)
+        self._slate_sent_for_wait = 0.0
+        self.state: dict[str, Any] = {
+            "name": name,
+            "kind": kind,
+            "site_id": site_id,
+            "on_demand": on_demand,
+            "status": "starting",
+            "detail": "Startet …",
+            "current": None,
+            "prefetch": None,
+            "cycle": None,
+            "pending": [],
+            "started_at": time.time(),
+            "last_error": "",
+            "played_count": 0,
+            "failed_count": 0,
+            "bytes_sent": 0,
+            "position": None,
+        }
+        self._started_at = time.monotonic()
+
+    # ------------------------------------------------------------------ Steuerung
+    def start(self) -> None:
+        self.state["started_at"] = time.time()
+        self.task = asyncio.create_task(self._run_guarded(), name=f"worker-{self.name}")
+
+    def is_running(self) -> bool:
+        return self.task is not None and not self.task.done()
+
+    async def stop(self) -> None:
+        self.stop_event.set()
+        proc = self.proc
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        task = self.task
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=8.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await asyncio.gather(task, return_exceptions=True)
+            except Exception:
+                pass
+        self._cleanup()
+
+    # ------------------------------------------------------------------ Lebenszyklus
+    async def _run_guarded(self) -> None:
+        try:
+            await self._run()
+            self.state["status"] = "stopped"
+        except asyncio.CancelledError:
+            self.state["status"] = "stopped"
+            raise
+        except PublisherStopped as exc:
+            self.state["status"] = "stopped"
+            self.state["detail"] = str(exc)
+            if not self.stop_event.is_set():
+                log.info("[%s] %s", self.name, exc)
+        except Exception as exc:
+            msg = str(exc) or exc.__class__.__name__
+            self.state["status"] = "error"
+            self.state["last_error"] = msg
+            self.state["detail"] = msg
+            if not self.stop_event.is_set():
+                log.error("[%s] Worker-Fehler: %s", self.name, msg)
+        finally:
+            self._cleanup()
+
+    def _cleanup(self) -> None:
+        if self._cleanup_done:
+            return
+        self._cleanup_done = True
+        self.stop_event.set()
+        proc = self.proc
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        if self.proc_stderr_task is not None and not self.proc_stderr_task.done():
+            self.proc_stderr_task.cancel()
+        if self.producer_task is not None and not self.producer_task.done() and self.producer_task is not asyncio.current_task():
+            self.producer_task.cancel()
+        if self.filler_task is not None and not self.filler_task.done() and self.filler_task is not asyncio.current_task():
+            self.filler_task.cancel()
+        self._writing_seg = None
+        while not self.queue.empty():
+            with contextlib.suppress(Exception):
+                seg = self.queue.get_nowait()
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(seg.ts_path)
+        self.pending_infos.clear()
+        self.scheduler.release_many(self.held)
+        self.held.clear()
+        self.state["current"] = None
+        self.state["pending"] = []
+        self.state["prefetch"] = None
+        self.state["position"] = None
+        shutil.rmtree(self.cache_dir, ignore_errors=True)
+        if self.state["status"] not in ("error", "stopped"):
+            self.state["status"] = "stopped"
+
+    async def _pump_stderr(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stderr is not None
+        try:
+            while True:
+                raw = await proc.stderr.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                self._ffmpeg_lines.append(line)
+                low = line.lower()
+                if any(w in low for w in FFMPEG_WARN_WORDS):
+                    log.warning("[%s/ffmpeg] %s", self.name, line[:400])
+                else:
+                    log.debug("[%s/ffmpeg] %s", self.name, line[:400])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ Hauptablauf
+    async def _run(self) -> None:
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(self.cache_dir, ignore_errors=True)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.state["status"] = "starting"
+        self.state["detail"] = "Starte Publisher …"
+        url = f"{RTSP_LOCAL_BASE}/{self.name}"
+        # Video 1:1 durchreichen; Ton als AAC neu kodieren, weil der RTSP-Muxer
+        # AAC nicht direkt aus MPEG-TS kopieren kann (Stream 0:1 sonst Fehler).
+        # Kleine Probe-Grenzen: ffmpeg soll die RTSP-Ausgabe schon nach den ersten
+        # Startbild-Paketen öffnen, statt bis zum ersten echten Video zu warten.
+        cmd = [
+            FFMPEG, "-hide_banner", "-loglevel", "warning", "-nostdin",
+            "-re", "-probesize", "65536", "-analyzeduration", "100000",
+            "-f", "mpegts", "-i", "pipe:0",
+            "-map", "0:v:0", "-map", "0:a:0?",
+            "-c:v", "copy", "-af", "aresample=async=1",
+            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+            "-f", "rtsp", "-rtsp_transport", "tcp", url,
+        ]
+        log.info("[%s] Starte Publisher → %s", self.name, url)
+        self.proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        self.proc_stderr_task = asyncio.create_task(self._pump_stderr(self.proc), name=f"ffmpeg-stderr-{self.name}")
+
+        # Startbild (Slate) – damit RTSP-Zuschauer sofort ein Bild bekommen
+        slate_path, slate_start, slate_dur = await self.manager.ensure_slate()
+        self.state["detail"] = "Startbild"
+        if not await self._send_file(slate_path):
+            tail = " | ".join(list(self._ffmpeg_lines)[-3:])
+            raise WorkerError("Publisher hat die Verbindung nicht angenommen" + (f": {tail}" if tail else ""))
+        self.next_offset = max(slate_start + slate_dur, SLATE_DURATION) + GAP
+        self.state["status"] = "playing"
+        self.state["detail"] = ""
+        self._started_at = time.monotonic()
+        log.info("[%s] Publisher läuft (nächster PTS-Offset %.2fs)", self.name, self.next_offset)
+
+        self.filler_task = asyncio.create_task(self._filler_loop(), name=f"filler-{self.name}")
+        self.producer_task = asyncio.create_task(self._producer_loop(), name=f"producer-{self.name}")
+        try:
+            await self._consumer_loop()
+        finally:
+            for task in (self.producer_task, self.filler_task):
+                if task is not None and not task.done():
+                    task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await asyncio.gather(task, return_exceptions=True)
+
+    async def _consumer_loop(self) -> None:
+        while not self.stop_event.is_set():
+            proc = self.proc
+            if proc is None or proc.returncode is not None:
+                raise PublisherStopped(
+                    "Publisher wurde getrennt (keine Zuschauer mehr oder Stream beendet)"
+                )
+            try:
+                seg = await asyncio.wait_for(self.queue.get(), timeout=0.5)
+            except asyncio.TimeoutError:
+                pt = self.producer_task
+                if pt is not None and pt.done():
+                    exc: BaseException | None = None
+                    with contextlib.suppress(BaseException):
+                        exc = pt.exception()
+                    raise WorkerError(f"Producer beendet: {exc or 'ohne Fehler'}")
+                continue
+            if self.pending_infos and not seg.info.get("system"):
+                self.pending_infos.popleft()
+            info = dict(seg.info)
+            info["started_at"] = time.time()
+            self.state["current"] = info
+            self.state["position"] = 0.0
+            self.state["status"] = "playing"
+            if not info.get("system"):
+                self.state["played_count"] += 1
+            self._writing_seg = seg
+            ok = await self._send_file(seg.ts_path)
+            self._writing_seg = None
+            self.state["current"] = None
+            self.state["position"] = None
+            if seg.uid:
+                self.held.discard(seg.uid)
+                self.scheduler.release(seg.uid)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(seg.ts_path)
+            if not ok:
+                if self.stop_event.is_set():
+                    break
+                raise PublisherStopped("Publisher hat das nächste Segment nicht angenommen")
+
+    async def _send_file(self, path: str | Path) -> bool:
+        proc = self.proc
+        if proc is None or proc.stdin is None:
+            return False
+        try:
+            with open(path, "rb") as fh:
+                while True:
+                    if self.stop_event.is_set():
+                        return False
+                    chunk = fh.read(CHUNK)
+                    if not chunk:
+                        break
+                    proc.stdin.write(chunk)
+                    await proc.stdin.drain()
+            return not self.stop_event.is_set()
+        except (BrokenPipeError, ConnectionResetError, RuntimeError, OSError) as exc:
+            if not self.stop_event.is_set():
+                log.debug("[%s] Schreiben zum Publisher abgebrochen: %s", self.name, exc)
+            return False
+
+    async def _sleep(self, seconds: float) -> None:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self.stop_event.wait(), timeout=seconds)
+
+    # ------------------------------------------------------------------ Producer
+    async def _producer_loop(self) -> None:
+        while not self.stop_event.is_set():
+            # Warten, falls die Warteschlange voll ist
+            if self.queue.full():
+                await self._sleep(0.15)
+                continue
+            try:
+                item = await self._pick_next()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("[%s] Auswahl fehlgeschlagen: %s", self.name, exc)
+                item = None
+            if item is None:
+                self.state["detail"] = "Warte auf Videos …"
+                self._set_prefetch(None)
+                await self._sleep(2.0)
+                continue
+            self.state["detail"] = ""
+            self.held.add(item.uid)
+            site = self.store.get_site(item.site_id) or {
+                "id": item.site_id, "name": item.site_name, "adapter": "", "base_url": "", "config": {},
+            }
+            log.info("[%s] Nächstes Video: %s – %s", self.name, item.site_name, item.title[:100])
+            try:
+                seg = await self._prepare(item, site)
+            except asyncio.CancelledError:
+                raise
+            except PublisherStopped:
+                raise
+            except Exception as exc:
+                msg = str(exc) or exc.__class__.__name__
+                log.warning(
+                    "[%s] Video übersprungen (%s – %s): %s",
+                    self.name, item.site_name, item.title[:70], msg,
+                )
+                self.scheduler.mark_failed(item, msg)
+                self.held.discard(item.uid)
+                self.state["failed_count"] += 1
+                self.state["last_error"] = msg
+                self._set_prefetch(None)
+                continue
+            self._set_prefetch(None)
+            # Segment in die Warteschlange geben (mit Stop-Prüfung)
+            queued = False
+            while not self.stop_event.is_set():
+                try:
+                    self.queue.put_nowait(seg)
+                    queued = True
+                    break
+                except asyncio.QueueFull:
+                    await self._sleep(0.15)
+            if not queued:
+                self._discard_segment(seg)
+                return
+            self.pending_infos.append(dict(seg.info))
+            while len(self.pending_infos) > 6:
+                self.pending_infos.popleft()
+
+    def _discard_segment(self, seg: Segment) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(seg.ts_path)
+        if seg.uid:
+            self.held.discard(seg.uid)
+            self.scheduler.release(seg.uid)
+
+    async def _filler_loop(self) -> None:
+        """Hält den RTSP-Stream am Leben: zeigt das Startbild in Schleife, solange
+        gerade kein echtes Video geschrieben wird und keins in der Warteschlange liegt
+        (z. B. während eines langsamen Downloads)."""
+        # Startbild-Segmente lückenlos aneinanderreihen (kein PTS-Gap), sonst summiert
+        # sich der Audio-Ausgleich des Publishers über viele Slates zu einem Versatz auf.
+        _, slate_dur = self.manager.slate_timing()
+        step = max(float(slate_dur), 0.5)
+        while not self.stop_event.is_set():
+            await self._sleep(0.2)
+            if self.stop_event.is_set():
+                break
+            if self._remuxing:
+                continue
+            if not self.queue.empty():
+                continue
+            cur = self._writing_seg
+            if cur is not None and not cur.info.get("system"):
+                continue
+            # Zeitscheibe synchron reservieren, damit der Producer nicht in die
+            # gleiche PTS-Region rutscht, während das Slate-Segment erzeugt wird.
+            offset = self.next_offset
+            self.next_offset = offset + step
+            try:
+                seg = await self.manager.make_slate_segment(self.cache_dir, offset, gap=0.0)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.debug("[%s] Slate-Füller fehlgeschlagen: %s", self.name, exc)
+                continue
+            cur2 = self._writing_seg
+            discard = (
+                self.stop_event.is_set()
+                or not self.queue.empty()
+                or (cur2 is not None and not cur2.info.get("system"))
+            )
+            if discard:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(seg.ts_path)
+                continue
+            try:
+                self.queue.put_nowait(seg)
+            except asyncio.QueueFull:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(seg.ts_path)
+
+    def _set_prefetch(self, data: dict[str, Any] | None) -> None:
+        self.state["prefetch"] = data
+
+    # ------------------------------------------------------------------ Auswahl (Mix / Einzelseite)
+    async def _pick_next(self) -> VideoItem | None:
+        if self.kind == "site":
+            if not self.site_id:
+                return None
+            site = self.store.get_site(self.site_id)
+            if not site or not site.get("enabled", True):
+                return None
+            return await self.manager.pick_for_site(site)
+        return await self._pick_mix()
+
+    async def _pick_mix(self) -> VideoItem | None:
+        sites = self.store.enabled_sites()
+        if not sites:
+            self.state["cycle"] = None
+            return None
+        by_id = {s["id"]: s for s in sites}
+        order = [s["id"] for s in sites]
+        if self.mix_site_id not in by_id:
+            self.mix_site_id = self.start_site_id if self.start_site_id in by_id else order[0]
+            self.start_site_id = None
+            self.mix_videos_on_site = 0
+        attempts = 0
+        while attempts <= len(order) and not self.stop_event.is_set():
+            site = by_id.get(self.mix_site_id or "")
+            if site is None:
+                self.mix_site_id = order[0]
+                self.mix_videos_on_site = 0
+                site = by_id[self.mix_site_id]
+            limit = max(1, int(site.get("count_before_switch") or 3))
+            self._update_cycle(by_id, order, site, limit)
+            if self.mix_videos_on_site < limit:
+                item = await self.manager.pick_for_site(site)
+                if item is not None:
+                    self.mix_videos_on_site += 1
+                    self._update_cycle(by_id, order, site, limit)
+                    return item
+                log.debug("[%s] Keine Videos von %s verfügbar – nächste Seite", self.name, site.get("name"))
+            idx = order.index(self.mix_site_id)
+            self.mix_site_id = order[(idx + 1) % len(order)]
+            self.mix_videos_on_site = 0
+            attempts += 1
+        return None
+
+    def _update_cycle(self, by_id: dict[str, dict[str, Any]], order: list[str], site: dict[str, Any], limit: int) -> None:
+        self.state["cycle"] = {
+            "order": order,
+            "sites": [{"id": i, "name": by_id[i].get("name", i)} for i in order],
+            "current_site_id": site["id"],
+            "current_site_name": site.get("name", ""),
+            "videos_on_site": self.mix_videos_on_site,
+            "limit": limit,
+        }
+
+    # ------------------------------------------------------------------ Vorbereiten (resolve, download, remux)
+    async def _prepare(self, item: VideoItem, site: dict[str, Any]) -> Segment:
+        settings = self.store.settings
+        preloader = self.manager.preloader
+        dl_dir: Path | None = None
+        try:
+            try:
+                entry = await preloader.acquire(item)
+            except asyncio.CancelledError:
+                preloader.give_back(item)
+                raise
+            try:
+                if entry is not None:
+                    # Vorab getestetes und geladenes Video aus dem Preload-Vorrat
+                    media_path = Path(entry.media_path)
+                    resolved: ResolvedStream = entry.resolved or ResolvedStream(
+                        mode="http", url=item.url, label="Vorrat",
+                    )
+                    log.info("[%s] Verwende vorab geladenes Video: %s", self.name, item.title[:70])
+                    self._set_prefetch({
+                        "stage": "remux", "title": item.title, "site_name": item.site_name,
+                        "pct": None, "detail": "Vorab geladen – bereite Wiedergabe vor …",
+                    })
+                else:
+                    self._set_prefetch({
+                        "stage": "resolve", "title": item.title, "site_name": item.site_name,
+                        "pct": None, "detail": "Löse Video-URL auf …",
+                    })
+                    resolved = await adapters.resolve(site, item, settings)
+                    log.debug("[%s] Aufgelöst: %s (%s, %s)", self.name, item.title[:70], resolved.mode, resolved.label)
+                    self.seq += 1
+                    dl_dir = self.cache_dir / "dl" / f"{self.seq:05d}"
+                    dl_dir.mkdir(parents=True, exist_ok=True)
+                    if resolved.mode == "http":
+                        media_path = await self._download_http(item, resolved, dl_dir)
+                    else:
+                        media_path = await self._download_ytdlp(item, resolved, dl_dir)
+                    self._set_prefetch({
+                        "stage": "remux", "title": item.title, "site_name": item.site_name,
+                        "pct": None, "detail": "Bereite Wiedergabe vor …",
+                    })
+                return await self._remux_segment(item, media_path, resolved)
+            finally:
+                if entry is not None:
+                    preloader.release(item)
+        finally:
+            if dl_dir is not None:
+                shutil.rmtree(dl_dir, ignore_errors=True)
+
+    def _progress(self, item: VideoItem, detail: str, done: int | None = None, total: int | None = None) -> None:
+        pct = None
+        if done is not None and total and total > 0:
+            pct = max(0, min(100, int(done * 100 / total)))
+        self._set_prefetch({
+            "stage": "download", "title": item.title, "site_name": item.site_name,
+            "pct": pct, "detail": detail,
+            "downloaded": done, "total": total or None,
+        })
+
+    async def _download_http(self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path) -> Path:
+        path_low = urlparse(resolved.url).path.lower()
+        ext = ".mp4"
+        for cand in (".mp4", ".webm", ".mkv", ".mov", ".m4v", ".ts"):
+            if cand in path_low:
+                ext = cand
+                break
+        out_path = dl_dir / f"media{ext}"
+        await asyncio.to_thread(self._download_http_sync, item, resolved, out_path)
+        return out_path
+
+    PARALLEL_MIN_BYTES = 16 * 1024 * 1024
+    PARALLEL_MAX_PARTS = 16
+    PARALLEL_WORKERS = 12
+    PART_TARGET_BYTES = 8 * 1024 * 1024
+
+    def _download_http_sync(self, item: VideoItem, resolved: ResolvedStream, out_path: Path) -> None:
+        """Direkter Datei-Download per curl_cffi (Chrome-Fingerprint), läuft in einem Thread.
+
+        Große Dateien werden – wenn der Server Range-Requests unterstützt – in mehreren
+        Teilen parallel geladen; manche CDNs drosseln die Geschwindigkeit pro Verbindung.
+        """
+        import time as _time
+
+        from curl_cffi import requests as curl_requests
+
+        headers = dict(resolved.headers or {})
+        headers.setdefault("User-Agent", adapters.USER_AGENT)
+        headers.setdefault("Accept", "*/*")
+
+        # Range-Unterstützung und Gesamtgröße ermitteln
+        total = 0
+        try:
+            probe_session = curl_requests.Session(impersonate="chrome")
+            try:
+                pr = probe_session.get(
+                    resolved.url, headers={**headers, "Range": "bytes=0-0"},
+                    stream=True, timeout=45, allow_redirects=True,
+                )
+                try:
+                    if pr.status_code == 206:
+                        cr = pr.headers.get("content-range") or ""
+                        m = re.search(r"/(\d+)\s*$", cr)
+                        if m:
+                            total = int(m.group(1))
+                finally:
+                    with contextlib.suppress(Exception):
+                        pr.close()
+            finally:
+                with contextlib.suppress(Exception):
+                    probe_session.close()
+        except Exception as exc:
+            log.debug("[%s] Range-Probe fehlgeschlagen: %s", self.name, exc)
+
+        if total >= self.PARALLEL_MIN_BYTES:
+            try:
+                self._download_parallel(item, resolved, headers, out_path, total)
+                self._progress(item, f"Geladen ({human_bytes(total)})", total, total)
+                return
+            except PublisherStopped:
+                raise
+            except Exception as exc:
+                if self.stop_event.is_set():
+                    raise PublisherStopped("gestoppt")
+                log.warning(
+                    "[%s] Paralleler Download fehlgeschlagen (%s) – versuche Einzelverbindung",
+                    self.name, exc,
+                )
+                with contextlib.suppress(FileNotFoundError):
+                    out_path.unlink()
+                for p in out_path.parent.glob(out_path.name + ".part*"):
+                    with contextlib.suppress(FileNotFoundError):
+                        p.unlink()
+
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            if self.stop_event.is_set():
+                raise PublisherStopped("gestoppt")
+            session = None
+            resp = None
+            try:
+                session = curl_requests.Session(impersonate="chrome")
+                resp = session.get(
+                    resolved.url, headers=headers, stream=True, timeout=45, allow_redirects=True,
+                )
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"Download HTTP {resp.status_code}")
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if "text/html" in ctype:
+                    raise RuntimeError("Download lieferte HTML statt Video (evtl. Cloudflare/Token abgelaufen)")
+                total = int(resp.headers.get("content-length") or 0)
+                done = 0
+                last_update = 0.0
+                with open(out_path, "wb") as fh:
+                    for chunk in resp.iter_content(CHUNK):
+                        if self.stop_event.is_set():
+                            raise PublisherStopped("gestoppt")
+                        if not chunk:
+                            continue
+                        fh.write(chunk)
+                        done += len(chunk)
+                        now = _time.monotonic()
+                        if now - last_update >= 0.5:
+                            last_update = now
+                            text = f"Lädt herunter … {human_bytes(done)}"
+                            if total:
+                                text += f" / {human_bytes(total)}"
+                            self._progress(item, text, done, total)
+                if total and done < total:
+                    raise RuntimeError(f"Download unvollständig ({done}/{total} Bytes)")
+                if done < 1024:
+                    raise RuntimeError("Download zu klein")
+                self._progress(item, f"Geladen ({human_bytes(done)})", done, total or done)
+                return
+            except PublisherStopped:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                with contextlib.suppress(FileNotFoundError):
+                    out_path.unlink()
+                if attempt == 0 and not self.stop_event.is_set():
+                    _time.sleep(1.0)
+            finally:
+                if resp is not None:
+                    with contextlib.suppress(Exception):
+                        resp.close()
+                if session is not None:
+                    with contextlib.suppress(Exception):
+                        session.close()
+        raise RuntimeError(f"Download fehlgeschlagen: {last_exc}")
+
+    def _download_parallel(
+        self, item: VideoItem, resolved: ResolvedStream, headers: dict[str, str],
+        out_path: Path, total: int,
+    ) -> None:
+        """Datei in mehreren Range-Teilen parallel laden und zusammenfügen."""
+        import threading
+        import time as _time
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        from curl_cffi import requests as curl_requests
+
+        n_parts = max(2, min(self.PARALLEL_MAX_PARTS, (total + self.PART_TARGET_BYTES - 1) // self.PART_TARGET_BYTES))
+        chunk = (total + n_parts - 1) // n_parts
+        parts = [(i, i * chunk, min(total - 1, (i + 1) * chunk - 1)) for i in range(n_parts) if i * chunk < total]
+        workers = min(self.PARALLEL_WORKERS, len(parts))
+        log.info(
+            "[%s] Paralleler Download: %s in %d Teilen (%d Verbindungen)",
+            self.name, human_bytes(total), len(parts), workers,
+        )
+        abort = threading.Event()
+        done_lock = threading.Lock()
+        state = {"done": 0, "last": 0.0}
+
+        def _fetch_part(idx: int, start: int, end: int) -> Path:
+            part_path = out_path.parent / f"{out_path.name}.part{idx:02d}"
+            want = end - start + 1
+            last_exc: Exception | None = None
+            for attempt in range(2):
+                if self.stop_event.is_set():
+                    raise PublisherStopped("gestoppt")
+                if abort.is_set():
+                    raise RuntimeError("Download abgebrochen")
+                sess = None
+                resp = None
+                try:
+                    sess = curl_requests.Session(impersonate="chrome")
+                    hs = dict(headers)
+                    hs["Range"] = f"bytes={start}-{end}"
+                    resp = sess.get(resolved.url, headers=hs, stream=True, timeout=45, allow_redirects=True)
+                    if resp.status_code != 206:
+                        raise RuntimeError(f"Teil {idx}: HTTP {resp.status_code} (206 erwartet)")
+                    written = 0
+                    with open(part_path, "wb") as fh:
+                        for c in resp.iter_content(CHUNK):
+                            if self.stop_event.is_set():
+                                raise PublisherStopped("gestoppt")
+                            if abort.is_set():
+                                raise RuntimeError("Download abgebrochen")
+                            if not c:
+                                continue
+                            fh.write(c)
+                            written += len(c)
+                            with done_lock:
+                                state["done"] += len(c)
+                                now = _time.monotonic()
+                                if now - state["last"] >= 0.5:
+                                    state["last"] = now
+                                    d = state["done"]
+                                    self._progress(
+                                        item, f"Lädt herunter … {human_bytes(d)} / {human_bytes(total)}", d, total,
+                                    )
+                    if written < want:
+                        raise RuntimeError(f"Teil {idx} unvollständig ({written}/{want})")
+                    return part_path
+                except PublisherStopped:
+                    raise
+                except Exception as exc:
+                    last_exc = exc
+                    with contextlib.suppress(FileNotFoundError):
+                        part_path.unlink()
+                    if attempt == 0 and not self.stop_event.is_set() and not abort.is_set():
+                        _time.sleep(0.8)
+                finally:
+                    if resp is not None:
+                        with contextlib.suppress(Exception):
+                            resp.close()
+                    if sess is not None:
+                        with contextlib.suppress(Exception):
+                            sess.close()
+            raise RuntimeError(f"Teil {idx} fehlgeschlagen: {last_exc}")
+
+        results: dict[int, Path] = {}
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dl") as ex:
+            futures = {ex.submit(_fetch_part, i, s, e): i for i, s, e in parts}
+            try:
+                for fut in as_completed(futures):
+                    idx = futures[fut]
+                    results[idx] = fut.result()
+            except BaseException:
+                abort.set()
+                for fut in futures:
+                    fut.cancel()
+                raise
+
+        with open(out_path, "wb") as out:
+            for i, _, _ in parts:
+                part_path = results[i]
+                with open(part_path, "rb") as pf:
+                    shutil.copyfileobj(pf, out, 1024 * 1024)
+                with contextlib.suppress(FileNotFoundError):
+                    part_path.unlink()
+        got = out_path.stat().st_size
+        if got != total:
+            raise RuntimeError(f"Zusammengesetzte Datei unvollständig ({got}/{total} Bytes)")
+
+    async def _download_ytdlp(self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path) -> Path:
+        quality = self.store.settings.get("video_quality", "best")
+        fmt = resolved.format or adapters.default_ytdlp_format(quality)
+        args = [
+            "--no-playlist", "--no-progress", "--newline", "--no-warnings", "--no-mtime",
+            "--concurrent-fragments", "8",
+            "--merge-output-format", "mp4", "-f", fmt,
+            "-o", "media.%(ext)s", "--paths", f"home:{dl_dir}",
+        ]
+        if resolved.referer:
+            args += ["--referer", resolved.referer]
+        if resolved.headers.get("User-Agent"):
+            args += ["--user-agent", resolved.headers["User-Agent"]]
+        if resolved.impersonate:
+            args += ["--impersonate", "chrome"]
+        args += ["--", resolved.url]
+        self._progress(item, "Lade mit yt-dlp …")
+        log.debug("[%s] yt-dlp: %s", self.name, " ".join(args))
+        proc = await asyncio.create_subprocess_exec(
+            adapters._ytdlp_bin(), *args,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        tail: deque[str] = deque(maxlen=8)
+
+        async def pump(stream: asyncio.StreamReader | None, is_err: bool) -> None:
+            if stream is None:
+                return
+            try:
+                while True:
+                    raw = await stream.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line:
+                        continue
+                    if is_err:
+                        tail.append(line)
+                    else:
+                        m = re.search(r"\[download\]\s+([\d.]+)%", line)
+                        if m:
+                            self._progress(item, f"Lade mit yt-dlp … {m.group(1)} %")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+
+        t1 = asyncio.create_task(pump(proc.stdout, False))
+        t2 = asyncio.create_task(pump(proc.stderr, True))
+        try:
+            try:
+                code = await asyncio.wait_for(proc.wait(), timeout=3600.0)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                raise RuntimeError("yt-dlp Zeitüberschreitung")
+        finally:
+            with contextlib.suppress(BaseException):
+                await asyncio.gather(t1, t2)
+        if self.stop_event.is_set():
+            raise PublisherStopped("gestoppt")
+        if code != 0:
+            msg = tail[-1] if tail else f"Exit-Code {code}"
+            raise RuntimeError("yt-dlp: " + msg[:300])
+        files = [
+            p for p in dl_dir.iterdir()
+            if p.is_file() and not p.name.endswith((".part", ".ytdl", ".temp"))
+        ]
+        if not files:
+            raise RuntimeError("yt-dlp hat keine Datei erzeugt")
+        return max(files, key=lambda p: p.stat().st_size)
+
+    async def _ffprobe_json(self, path: str | Path) -> dict[str, Any]:
+        proc = await asyncio.create_subprocess_exec(
+            FFPROBE, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=120.0)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            raise RuntimeError("ffprobe Zeitüberschreitung")
+        if proc.returncode != 0:
+            raise RuntimeError("ffprobe: " + err.decode("utf-8", "replace").strip()[-300:])
+        try:
+            return json.loads(out.decode("utf-8", "replace"))
+        except Exception as exc:
+            raise RuntimeError(f"ffprobe-JSON ungültig: {exc}")
+
+    async def _remux_segment(self, item: VideoItem, media_path: Path, resolved: ResolvedStream) -> Segment:
+        probe = await self._ffprobe_json(media_path)
+        streams = probe.get("streams") or []
+        vstreams = [
+            s for s in streams
+            if s.get("codec_type") == "video" and not ((s.get("disposition") or {}).get("attached_pic"))
+        ]
+        if not vstreams:
+            raise RuntimeError("Keine Videospur gefunden")
+        vstream = vstreams[0]
+        astreams = [s for s in streams if s.get("codec_type") == "audio"]
+        vcodec = str(vstream.get("codec_name") or "").lower()
+        acodec = str(astreams[0].get("codec_name") or "").lower() if astreams else ""
+        width, height = vstream.get("width"), vstream.get("height")
+        try:
+            src_duration = float((probe.get("format") or {}).get("duration") or vstream.get("duration") or 0.0)
+        except Exception:
+            src_duration = 0.0
+        copy_video = vcodec in ("h264", "hevc")
+        reencoded = False
+        if not copy_video:
+            if not self.store.settings.get("reencode_fallback", True):
+                raise RuntimeError(f"Nicht unterstützter Video-Codec: {vcodec or 'unbekannt'}")
+            log.info("[%s] Codec %s wird für dieses Video zu H.264 gewandelt", self.name, vcodec or "?")
+            reencoded = True
+        seg_dir = self.cache_dir / "seg"
+        seg_dir.mkdir(parents=True, exist_ok=True)
+        seg_path = seg_dir / f"seg-{self.seq:06d}.ts"
+
+        # Audio: TS-kompatible Codecs (AAC/MP3/AC3) unverändert kopieren – das ist
+        # deutlich schneller als neu kodieren. Der Publisher normalisiert den Ton
+        # ohnehin auf AAC 48 kHz Stereo. Nur exotische Ton-Codecs werden hier gewandelt.
+        copy_audio = bool(astreams) and acodec in ("aac", "mp3", "mp2", "ac3", "eac3")
+
+        # Zeitscheibe reservieren: solange _remuxing läuft, erzeugt der Filler-Task
+        # keine neuen Slates, damit niemand die PTS-Region des echten Segments überholt.
+        self._remuxing = True
+        try:
+            offset = self.next_offset
+            cmd = [
+                FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-i", str(media_path),
+                "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+            ]
+            if copy_video:
+                cmd += ["-c:v", "copy"]
+            else:
+                cmd += [
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-profile:v", "high",
+                ]
+            if astreams:
+                if copy_audio:
+                    cmd += ["-c:a", "copy"]
+                else:
+                    cmd += ["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
+            else:
+                cmd += ["-an"]
+            cmd += [
+                "-output_ts_offset", f"{offset:.3f}", "-muxdelay", "0", "-muxpreload", "0",
+                "-f", "mpegts", str(seg_path),
+            ]
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                _, err = await asyncio.wait_for(proc.communicate(), timeout=900.0)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                raise RuntimeError("ffmpeg-Remux Zeitüberschreitung")
+            if proc.returncode != 0 or not seg_path.exists() or seg_path.stat().st_size < 1024:
+                tail = err.decode("utf-8", "replace").strip().splitlines()[-3:]
+                with contextlib.suppress(FileNotFoundError):
+                    seg_path.unlink()
+                raise RuntimeError("ffmpeg-Remux fehlgeschlagen: " + (" | ".join(tail) or "unbekannter Fehler"))
+            tsinfo = await self._ffprobe_json(seg_path)
+            fmt = tsinfo.get("format") or {}
+            try:
+                ts_start = float(fmt.get("start_time") or 0.0)
+                ts_dur = float(fmt.get("duration") or 0.0)
+            except Exception:
+                ts_start, ts_dur = offset, src_duration
+            if ts_dur <= 0:
+                ts_dur = src_duration or 1.0
+            end = max(ts_start + ts_dur, offset + 0.5) + GAP
+            self.next_offset = end
+            duration = ts_dur or src_duration
+            info: dict[str, Any] = {
+                "title": item.title,
+                "site_id": item.site_id,
+                "site_name": item.site_name,
+                "url": item.url,
+                "duration": round(float(duration), 2),
+                "width": width,
+                "height": height,
+                "vcodec": vcodec,
+                "acodec": acodec,
+                "audio_copied": copy_audio,
+                "reencoded": reencoded,
+                "label": resolved.label,
+                "size": seg_path.stat().st_size,
+                "offset": round(offset, 2),
+                "start_pts": round(ts_start, 2),
+                "system": False,
+            }
+            log.info(
+                "[%s] Bereit: %s – %s (%s, %sx%s, %s%s)",
+                self.name, item.site_name, item.title[:70], fmt_duration(duration),
+                width or "?", height or "?", vcodec or "?", " → H.264" if reencoded else "",
+            )
+            return Segment(uid=item.uid, info=info, ts_path=str(seg_path), duration=float(duration), next_offset=end)
+        finally:
+            self._remuxing = False
+
+    # ------------------------------------------------------------------ Status
+    def status(self) -> dict[str, Any]:
+        st = dict(self.state)
+        cur = self.state.get("current")
+        if cur:
+            cur = dict(cur)
+            elapsed = max(0.0, time.time() - float(cur.get("started_at") or time.time()))
+            cur["position"] = round(min(elapsed, float(cur.get("duration") or 0.0)), 2)
+            st["current"] = cur
+        st["pending"] = [dict(x) for x in list(self.pending_infos)[:3]]
+        st["running"] = self.is_running()
+        return st
+
+
+# ============================================================================ Preload
+async def _ffprobe_json_path(path: str | Path) -> dict[str, Any]:
+    proc = await asyncio.create_subprocess_exec(
+        FFPROBE, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=120.0)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        raise RuntimeError("ffprobe Zeitüberschreitung")
+    if proc.returncode != 0:
+        raise RuntimeError("ffprobe: " + err.decode("utf-8", "replace").strip()[-300:])
+    try:
+        return json.loads(out.decode("utf-8", "replace"))
+    except Exception as exc:
+        raise RuntimeError(f"ffprobe-JSON ungültig: {exc}") from exc
+
+
+class _PreloadDownloader:
+    """Reicht die Download-Methoden des StreamWorkers an einen eigenständigen Kontext weiter."""
+
+    PARALLEL_MIN_BYTES = StreamWorker.PARALLEL_MIN_BYTES
+    PARALLEL_MAX_PARTS = StreamWorker.PARALLEL_MAX_PARTS
+    PARALLEL_WORKERS = StreamWorker.PARALLEL_WORKERS
+    PART_TARGET_BYTES = StreamWorker.PART_TARGET_BYTES
+    _download_http = StreamWorker._download_http
+    _download_http_sync = StreamWorker._download_http_sync
+    _download_parallel = StreamWorker._download_parallel
+    _download_ytdlp = StreamWorker._download_ytdlp
+
+    def __init__(self, name: str, stop_event: asyncio.Event, store: ConfigStore, progress_cb: Any) -> None:
+        self.name = name
+        self.stop_event = stop_event
+        self.store = store
+        self.progress_cb = progress_cb
+
+    def _progress(self, item: VideoItem, detail: str, done: int | None = None, total: int | None = None) -> None:
+        with contextlib.suppress(Exception):
+            self.progress_cb(item, detail, done, total)
+
+    async def download(self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path) -> Path:
+        if resolved.mode == "http":
+            return await self._download_http(item, resolved, dl_dir)
+        return await self._download_ytdlp(item, resolved, dl_dir)
+
+
+@dataclass
+class PreloadEntry:
+    item: VideoItem
+    site_id: str
+    state: str = "preparing"          # preparing | ready | failed | consumed
+    detail: str = "Wartet …"
+    pct: int | None = None
+    media_dir: str = ""
+    media_path: str = ""
+    size: int = 0
+    error: str = ""
+    resolved: ResolvedStream | None = None
+    claimed: bool = False             # von einem Worker übernommen (Datei nicht abbrechen)
+    stop_event: asyncio.Event = field(default_factory=asyncio.Event)
+    done_event: asyncio.Event = field(default_factory=asyncio.Event)
+    task: asyncio.Task | None = None
+
+
+class PreloadManager:
+    """Hält pro aktivierter Seite die nächsten Videos vorab getestet und geladen bereit.
+
+    Ablauf je Seite: Scheduler wählt das nächste noch nicht gespielte Video → Adapter löst
+    die Video-URL auf → Download (parallel bei großen Dateien) → ffprobe-Prüfung. Erst dann
+    landet es im Vorrat. Nicht abspielbare Einträge (z. B. Paywall-/Partner-Links oder nicht
+    unterstützte Ziele) werden hier vorab erkannt, als fehlgeschlagen markiert und übersprungen. Mix- und Seiten-Worker
+    bekommen zuerst die vorbereiteten Einträge und müssen nur noch das MPEG-TS remuxen.
+    """
+
+    def __init__(self, store: ConfigStore, scheduler: PlaylistManager) -> None:
+        self.store = store
+        self.scheduler = scheduler
+        self.queues: dict[str, deque[PreloadEntry]] = {}
+        self.entries: dict[str, PreloadEntry] = {}
+        self.site_loops: dict[str, asyncio.Task] = {}
+        self.site_wake: dict[str, asyncio.Event] = {}
+        self._supervisor: asyncio.Task | None = None
+        self._wake_event: asyncio.Event | None = None
+        self._started = False
+
+    # ------------------------------------------------------------------ Lebenszyklus
+    async def start(self) -> None:
+        shutil.rmtree(PRELOAD_DIR, ignore_errors=True)
+        PRELOAD_DIR.mkdir(parents=True, exist_ok=True)
+        self._wake_event = asyncio.Event()
+        self._started = True
+        self._supervisor = asyncio.create_task(self._supervise(), name="preload-supervisor")
+
+    async def stop(self) -> None:
+        self._started = False
+        if self._supervisor is not None:
+            self._supervisor.cancel()
+            with contextlib.suppress(BaseException):
+                await self._supervisor
+            self._supervisor = None
+        loops = list(self.site_loops.items())
+        self.site_loops.clear()
+        for _, task in loops:
+            task.cancel()
+        for _, task in loops:
+            with contextlib.suppress(BaseException):
+                await task
+        for entry in list(self.entries.values()):
+            self._abort_entry(entry, release=True)
+        self.entries.clear()
+        self.queues.clear()
+        shutil.rmtree(PRELOAD_DIR, ignore_errors=True)
+
+    def kick(self) -> None:
+        if self._wake_event is not None:
+            self._wake_event.set()
+        for ev in self.site_wake.values():
+            ev.set()
+
+    def _wake(self, site_id: str) -> None:
+        ev = self.site_wake.get(site_id)
+        if ev is not None:
+            ev.set()
+
+    def _limit(self) -> int:
+        s = self.store.settings
+        if not s.get("preload_enabled", True):
+            return 0
+        try:
+            return max(0, min(6, int(s.get("preload_per_site", 2) or 0)))
+        except Exception:
+            return 2
+
+    # ------------------------------------------------------------------ Supervisor
+    async def _supervise(self) -> None:
+        while True:
+            try:
+                self._reconcile()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Preload-Supervisor-Fehler")
+            assert self._wake_event is not None
+            self._wake_event.clear()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._wake_event.wait(), timeout=1.0)
+
+    def _reconcile(self) -> None:
+        limit = self._limit()
+        enabled_ids = {s["id"] for s in self.store.enabled_sites()} if limit > 0 else set()
+        for sid in list(self.site_loops):
+            if sid not in enabled_ids:
+                task = self.site_loops.pop(sid, None)
+                if task is not None and not task.done():
+                    task.cancel()
+                self.reset_site(sid)
+        for sid in list(self.queues):
+            if sid not in enabled_ids:
+                self.reset_site(sid)
+        for sid in list(self.entries):
+            entry = self.entries.get(sid)
+            if entry is not None and entry.site_id not in enabled_ids and not entry.claimed:
+                self._abort_entry(entry, release=True)
+        for sid in enabled_ids:
+            task = self.site_loops.get(sid)
+            if task is None or task.done():
+                ev = self.site_wake.setdefault(sid, asyncio.Event())
+                ev.clear()
+                self.queues.setdefault(sid, deque())
+                self.site_loops[sid] = asyncio.create_task(self._site_loop(sid), name=f"preload-loop-{sid}")
+
+    def _total_ready_bytes(self) -> int:
+        return sum(e.size for e in self.entries.values() if e.state == "ready" and not e.claimed)
+
+    async def _site_loop(self, site_id: str) -> None:
+        wake = self.site_wake.setdefault(site_id, asyncio.Event())
+        try:
+            while self._started:
+                limit = self._limit()
+                site = self.store.get_site(site_id)
+                if limit <= 0 or not site or not site.get("enabled", True):
+                    return
+                q = self.queues.setdefault(site_id, deque())
+                wake.clear()
+                # Immer nur ein Video pro Seite gleichzeitig vorbereiten: das erste ist
+                # schneller fertig und steht sofort bereit, während das nächste lädt.
+                if any(e.state == "preparing" for e in q):
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(wake.wait(), timeout=2.0)
+                    continue
+                if len(q) >= limit or self._total_ready_bytes() >= PRELOAD_MAX_TOTAL_BYTES:
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(wake.wait(), timeout=2.0)
+                    continue
+                item = await self.scheduler.pick_for_site(site)
+                if item is None:
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(wake.wait(), timeout=2.0)
+                    continue
+                entry = PreloadEntry(item=item, site_id=site_id)
+                q.append(entry)
+                self.entries[item.uid] = entry
+                entry.task = asyncio.create_task(
+                    self._prepare_entry(entry, {**site}), name=f"preload-{site_id}-{item.id}",
+                )
+                await asyncio.sleep(0.02)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Preload-Schleife für %s fehlgeschlagen", site_id)
+
+    # ------------------------------------------------------------------ Eintrag vorbereiten
+    def _progress_cb(self, entry: PreloadEntry) -> Any:
+        def cb(item: VideoItem, detail: str, done: int | None = None, total: int | None = None) -> None:
+            entry.detail = detail
+            if done is not None and total and total > 0:
+                entry.pct = max(0, min(100, int(done * 100 / total)))
+            elif total is None:
+                entry.pct = None
+        return cb
+
+    def _entry_dir(self, entry: PreloadEntry) -> Path:
+        safe = re.sub(r"[^A-Za-z0-9_-]+", "_", entry.item.id)[:60] or "video"
+        return PRELOAD_DIR / entry.site_id / safe
+
+    async def _prepare_entry(self, entry: PreloadEntry, site: dict[str, Any]) -> None:
+        slug = site.get("slug", entry.site_id)
+        item = entry.item
+        dl_dir = self._entry_dir(entry)
+        entry.media_dir = str(dl_dir)
+        downloader = _PreloadDownloader(f"preload:{slug}", entry.stop_event, self.store, self._progress_cb(entry))
+        try:
+            if entry.stop_event.is_set():
+                raise PublisherStopped("gestoppt")
+            entry.detail = "Löse Video-URL auf …"
+            entry.pct = None
+            resolved = await adapters.resolve(site, item, self.store.settings)
+            if entry.stop_event.is_set():
+                raise PublisherStopped("gestoppt")
+            shutil.rmtree(dl_dir, ignore_errors=True)
+            dl_dir.mkdir(parents=True, exist_ok=True)
+            media_path = await downloader.download(item, resolved, dl_dir)
+            if entry.stop_event.is_set():
+                raise PublisherStopped("gestoppt")
+            entry.detail = "Prüfe Video …"
+            entry.pct = None
+            probe = await _ffprobe_json_path(media_path)
+            streams = probe.get("streams") or []
+            vstreams = [
+                s for s in streams
+                if s.get("codec_type") == "video" and not ((s.get("disposition") or {}).get("attached_pic"))
+            ]
+            if not vstreams:
+                raise RuntimeError("Keine Videospur in der heruntergeladenen Datei")
+            v = vstreams[0]
+            vcodec = str(v.get("codec_name") or "").lower()
+            if vcodec not in ("h264", "hevc") and not self.store.settings.get("reencode_fallback", True):
+                raise RuntimeError(f"Nicht unterstützter Video-Codec: {vcodec or 'unbekannt'}")
+            entry.resolved = resolved
+            entry.media_path = str(media_path)
+            entry.size = media_path.stat().st_size
+            entry.pct = 100
+            entry.detail = "Bereit"
+            entry.state = "ready"
+            log.info(
+                "[preload:%s] Vorrat bereit: %s (%s, %sx%s)",
+                slug, item.title[:70], human_bytes(entry.size), v.get("width") or "?", v.get("height") or "?",
+            )
+        except asyncio.CancelledError:
+            entry.state = "failed"
+            entry.error = "abgebrochen"
+            self._cleanup_entry(entry, remove_from_dict=True, release=True)
+            raise
+        except Exception as exc:
+            msg = str(exc) or exc.__class__.__name__
+            entry.state = "failed"
+            entry.error = msg
+            entry.detail = msg
+            self.scheduler.mark_failed(item, msg)
+            self._cleanup_entry(entry, remove_from_dict=True, release=False)
+            if any(k in msg for k in ("verlinkt auf", "nicht abspielbar", "Paywall")):
+                log.debug("[preload:%s] Übersprungen (%s): %s", slug, item.title[:50], msg)
+            else:
+                log.warning("[preload:%s] Übersprungen (%s): %s", slug, item.title[:60], msg)
+        finally:
+            entry.done_event.set()
+            self._wake(entry.site_id)
+
+    # ------------------------------------------------------------------ Aufräumen
+    def _cleanup_entry(self, entry: PreloadEntry, remove_from_dict: bool = False, release: bool = False) -> None:
+        entry.stop_event.set()
+        if release:
+            self.scheduler.release(entry.item.uid)
+        q = self.queues.get(entry.site_id)
+        if q is not None:
+            with contextlib.suppress(ValueError):
+                q.remove(entry)
+        if remove_from_dict and self.entries.get(entry.item.uid) is entry:
+            self.entries.pop(entry.item.uid, None)
+        if entry.media_dir:
+            shutil.rmtree(entry.media_dir, ignore_errors=True)
+        entry.media_path = ""
+        entry.size = 0
+
+    def _abort_entry(self, entry: PreloadEntry, release: bool = True) -> None:
+        if entry.claimed:
+            return
+        entry.stop_event.set()
+        if entry.task is not None and not entry.task.done() and entry.task is not asyncio.current_task():
+            entry.task.cancel()
+        self._cleanup_entry(entry, remove_from_dict=True, release=release)
+        entry.state = "failed"
+        entry.error = "zurückgesetzt"
+        entry.done_event.set()
+
+    def reset_site(self, site_id: str) -> None:
+        entries = [e for e in self.entries.values() if e.site_id == site_id]
+        for entry in entries:
+            if entry.claimed:
+                continue  # Worker räumt die Datei nach dem Remux selbst auf
+            self._abort_entry(entry, release=True)
+        self.queues[site_id] = deque()
+        self._wake(site_id)
+
+    def reset_all(self) -> None:
+        for site in self.store.sites:
+            self.reset_site(site["id"])
+        for entry in list(self.entries.values()):
+            if not entry.claimed and entry.site_id not in {s["id"] for s in self.store.sites}:
+                self._abort_entry(entry, release=True)
+        self.kick()
+
+    # ------------------------------------------------------------------ Schnittstelle zu den Workern
+    def take_reserved(self, site_id: str) -> VideoItem | None:
+        """Nächstes reserviertes Video: fertige Einträge zuerst (sofort startklar),
+        sonst den ältesten noch ladenden Eintrag."""
+        q = self.queues.get(site_id)
+        if not q:
+            return None
+        for entry in list(q):
+            if entry.state not in ("preparing", "ready"):
+                with contextlib.suppress(ValueError):
+                    q.remove(entry)
+        if not q:
+            return None
+        chosen = next((e for e in q if e.state == "ready"), q[0])
+        with contextlib.suppress(ValueError):
+            q.remove(chosen)
+        self._wake(site_id)
+        return chosen.item
+
+    async def acquire(self, item: VideoItem) -> PreloadEntry | None:
+        entry = self.entries.get(item.uid)
+        if entry is None:
+            return None
+        if not entry.done_event.is_set():
+            await entry.done_event.wait()
+        if entry.state == "ready" and entry.media_path:
+            entry.claimed = True
+            return entry
+        raise RuntimeError(entry.error or "Vorladen fehlgeschlagen")
+
+    def give_back(self, item: VideoItem) -> None:
+        entry = self.entries.get(item.uid)
+        if entry is None or entry.claimed or entry.state not in ("preparing", "ready"):
+            return
+        q = self.queues.setdefault(entry.site_id, deque())
+        if entry not in q:
+            q.appendleft(entry)
+        self._wake(entry.site_id)
+
+    def release(self, item: VideoItem) -> None:
+        entry = self.entries.get(item.uid)
+        if entry is None:
+            return
+        entry.stop_event.set()
+        entry.state = "consumed"
+        self.entries.pop(item.uid, None)
+        self._cleanup_entry(entry, remove_from_dict=False, release=False)
+        self._wake(entry.site_id)
+
+    # ------------------------------------------------------------------ Status
+    def site_status(self, site_id: str) -> dict[str, Any]:
+        limit = self._limit()
+        q = self.queues.get(site_id) or deque()
+        active = [e for e in q if e.state in ("preparing", "ready")]
+        ready = [e for e in active if e.state == "ready"]
+        preparing = [e for e in active if e.state == "preparing"]
+        first = preparing[0] if preparing else None
+        progress = None
+        if first is not None:
+            progress = {"title": first.item.title, "pct": first.pct, "detail": first.detail}
+        return {
+            "enabled": limit > 0,
+            "limit": limit,
+            "queued": len(active),
+            "ready": len(ready),
+            "preparing": len(preparing),
+            "progress": progress,
+        }
+
+
+# ============================================================================ Manager
+class WorkerManager:
+    def __init__(self, store: ConfigStore, scheduler: PlaylistManager, mtx: MediaMTX) -> None:
+        self.store = store
+        self.scheduler = scheduler
+        self.mtx = mtx
+        self.preloader = PreloadManager(store, scheduler)
+        self.workers: dict[str, StreamWorker] = {}
+        self._lock = asyncio.Lock()
+        self._wake = asyncio.Event()
+        self._supervisor: asyncio.Task | None = None
+        self._next_mix_start = 0.0
+        self._slate: tuple[Path, float, float] | None = None
+        self._slate_lock = asyncio.Lock()
+        self._last_config_paths: set[str] = set()
+
+    # ------------------------------------------------------------------ Start/Stop
+    async def startup(self) -> None:
+        await self.preloader.start()
+        await self.sync_paths()
+        self._supervisor = asyncio.create_task(self._supervise(), name="worker-supervisor")
+
+    async def shutdown(self) -> None:
+        if self._supervisor is not None:
+            self._supervisor.cancel()
+            with contextlib.suppress(BaseException):
+                await self._supervisor
+            self._supervisor = None
+        async with self._lock:
+            for worker in list(self.workers.values()):
+                await worker.stop()
+            self.workers.clear()
+        with contextlib.suppress(Exception):
+            await self.preloader.stop()
+
+    def kick(self) -> None:
+        self._wake.set()
+        self.preloader.kick()
+
+    async def pick_for_site(self, site: dict[str, Any]) -> VideoItem | None:
+        """Nächstes Video einer Seite: zuerst aus dem vorab geladenen Vorrat, sonst frisch."""
+        item = self.preloader.take_reserved(site["id"])
+        if item is not None:
+            return item
+        return await self.scheduler.pick_for_site(site)
+
+    def rtsp_local_url(self, name: str) -> str:
+        return f"{RTSP_LOCAL_BASE}/{name}"
+
+    # ------------------------------------------------------------------ MediaMTX-Pfade
+    def _ondemand_cfg(self) -> dict[str, Any]:
+        return {
+            "source": "publisher",
+            "runOnDemand": ONDEMAND_CMD,
+            "runOnDemandRestart": False,
+            "runOnDemandStartTimeout": "30s",
+            "runOnDemandCloseAfter": "15s",
+            "overridePublisher": True,
+        }
+
+    def _always_on_cfg(self) -> dict[str, Any]:
+        return {
+            "source": "publisher",
+            "runOnDemand": "",
+            "runOnDemandRestart": False,
+            "runOnDemandStartTimeout": "10s",
+            "runOnDemandCloseAfter": "10s",
+        }
+
+    def _mix_path_cfg(self) -> dict[str, Any]:
+        if self.store.settings.get("mix_on_demand", True):
+            return self._ondemand_cfg()
+        return self._always_on_cfg()
+
+    async def sync_paths(self) -> None:
+        desired: dict[str, dict[str, Any]] = {}
+        for site in self.store.enabled_sites():
+            desired[site_path(site)] = self._ondemand_cfg()
+        existing = set(await self.mtx.config_path_names())
+        await self.mtx.add_or_patch_path(MIX_STREAM, self._mix_path_cfg())
+        for name, cfg in desired.items():
+            await self.mtx.add_or_patch_path(name, cfg)
+        for name in existing:
+            if name.startswith(SITE_PATH_PREFIX) and name not in desired:
+                await self.mtx.delete_path(name)
+        self._last_config_paths = set(desired)
+
+    async def apply_mix_mode(self) -> None:
+        """MediaMTX-Pfad des Mix-Kanals an den On-Demand-Schalter anpassen."""
+        async with self._lock:
+            await self.mtx.add_or_patch_path(MIX_STREAM, self._mix_path_cfg())
+            if self.store.settings.get("mix_on_demand", True):
+                # Im On-Demand-Modus läuft der Mix nur bei RTSP-Zugriff: laufenden Worker stoppen.
+                await self._stop_locked(self.workers.get(MIX_STREAM))
+                self._next_mix_start = 0.0
+        self.kick()
+
+    async def on_site_added(self, site: dict[str, Any]) -> None:
+        async with self._lock:
+            if site.get("enabled", True):
+                await self.mtx.add_or_patch_path(site_path(site), self._ondemand_cfg())
+        self.kick()
+
+    async def on_site_updated(self, site: dict[str, Any], old_slug: str | None, restart_worker: bool = False) -> None:
+        new_path = site_path(site)
+        old_path = f"{SITE_PATH_PREFIX}{old_slug}" if old_slug else new_path
+        async with self._lock:
+            if old_path != new_path:
+                await self._stop_locked(self.workers.get(old_path))
+                await self.mtx.delete_path(old_path)
+            if restart_worker:
+                await self._stop_locked(self.workers.get(new_path))
+            if site.get("enabled", True):
+                await self.mtx.add_or_patch_path(new_path, self._ondemand_cfg())
+            else:
+                await self._stop_locked(self.workers.get(new_path))
+                await self.mtx.delete_path(new_path)
+        self.kick()
+
+    async def on_site_deleted(self, site: dict[str, Any]) -> None:
+        path = site_path(site)
+        async with self._lock:
+            await self._stop_locked(self.workers.get(path))
+            await self.mtx.delete_path(path)
+        self.kick()
+
+    # ------------------------------------------------------------------ Supervisor
+    async def _supervise(self) -> None:
+        while True:
+            try:
+                await self._tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Supervisor-Fehler")
+            self._wake.clear()
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=2.0)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _tick(self) -> None:
+        # MediaMTX-Neustart, falls abgestürzt
+        if not self.mtx.is_alive():
+            log.warning("MediaMTX läuft nicht mehr – starte neu")
+            async with self._lock:
+                for worker in list(self.workers.values()):
+                    await worker.stop()
+                self.workers.clear()
+            try:
+                await self.mtx.start()
+                await self.sync_paths()
+                self._next_mix_start = 0.0
+            except Exception as exc:
+                log.error("MediaMTX-Neustart fehlgeschlagen: %s", exc)
+                return
+        async with self._lock:
+            # beendete Worker entfernen
+            for name, worker in list(self.workers.items()):
+                if worker.task is not None and worker.task.done():
+                    self.workers.pop(name, None)
+            # Mix-Kanal
+            mix_enabled = bool(self.store.settings.get("mix_enabled", True))
+            mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
+            if not mix_enabled:
+                await self._stop_locked(self.workers.get(MIX_STREAM))
+            elif mix_on_demand:
+                # On-Demand: Mix-Worker wird nur bei RTSP-Zugriff über ensure_on_demand() gestartet.
+                worker = self.workers.get(MIX_STREAM)
+                if worker is not None and not worker.is_running():
+                    self.workers.pop(MIX_STREAM, None)
+            else:
+                worker = self.workers.get(MIX_STREAM)
+                if (worker is None or not worker.is_running()) and time.monotonic() >= self._next_mix_start:
+                    self._start_locked(MIX_STREAM, "mix", None, on_demand=False)
+                    self._next_mix_start = time.monotonic() + 3.0
+            # Seiten-Worker, deren Seite gelöscht/deaktiviert wurde
+            for name, worker in list(self.workers.items()):
+                if worker.kind != "site" or not worker.site_id:
+                    continue
+                site = self.store.get_site(worker.site_id)
+                if not site or not site.get("enabled", True):
+                    await self._stop_locked(worker)
+
+    def _start_locked(
+        self, name: str, kind: str, site_id: str | None, on_demand: bool,
+        start_site_id: str | None = None,
+    ) -> StreamWorker:
+        worker = StreamWorker(self, name, kind, site_id, on_demand=on_demand, start_site_id=start_site_id)
+        self.workers[name] = worker
+        worker.start()
+        return worker
+
+    async def _stop_locked(self, worker: StreamWorker | None) -> None:
+        if worker is None:
+            return
+        self.workers.pop(worker.name, None)
+        await worker.stop()
+
+    # ------------------------------------------------------------------ Öffentliche Steuerung
+    async def ensure_on_demand(self, path: str) -> StreamWorker:
+        if path == MIX_STREAM:
+            if not self.store.settings.get("mix_enabled", True):
+                raise WorkerError("Mix-Kanal ist deaktiviert")
+            async with self._lock:
+                worker = self.workers.get(MIX_STREAM)
+                if worker is not None and worker.is_running():
+                    return worker
+                worker = self._start_locked(MIX_STREAM, "mix", None, on_demand=True)
+                return worker
+        site = self.store.get_site_by_path(path)
+        if not site:
+            raise KeyError("Seite nicht gefunden")
+        if not site.get("enabled", True):
+            raise WorkerError("Seite ist deaktiviert")
+        async with self._lock:
+            worker = self.workers.get(path)
+            if worker is not None and worker.is_running():
+                return worker
+            worker = self._start_locked(path, "site", site["id"], on_demand=True)
+            return worker
+
+    async def wait_path_live(self, path: str, timeout: float = 22.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            info = await self.mtx.path_info(path)
+            if path_is_live(info):
+                return True
+            worker = self.workers.get(path)
+            if worker is not None and worker.task is not None and worker.task.done():
+                return False
+            await asyncio.sleep(0.25)
+        return False
+
+    async def stop_on_demand(self, path: str) -> bool:
+        if path != MIX_STREAM and not path.startswith(SITE_PATH_PREFIX):
+            return False
+        async with self._lock:
+            worker = self.workers.get(path)
+            if worker is None:
+                return False
+            await self._stop_locked(worker)
+        return True
+
+    async def restart_stream(self, name: str) -> bool:
+        """Aktuellen Stream neu starten (Mix oder On-Demand-Seite)."""
+        async with self._lock:
+            worker = self.workers.get(name)
+            if worker is not None:
+                site_id = worker.site_id
+                kind = worker.kind
+                on_demand = worker.on_demand
+                await self._stop_locked(worker)
+            else:
+                site_id, kind, on_demand = None, None, False
+            if name == MIX_STREAM:
+                if not self.store.settings.get("mix_enabled", True):
+                    return False
+                if self.store.settings.get("mix_on_demand", True) and worker is None:
+                    # Im On-Demand-Modus startet der Mix nur bei einem RTSP-Zugriff.
+                    return False
+                self._next_mix_start = 0.0
+                mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
+                worker = self._start_locked(MIX_STREAM, "mix", None, on_demand=mix_on_demand)
+                return True
+            site = self.store.get_site_by_path(name)
+            if site and site.get("enabled", True):
+                self._start_locked(name, "site", site["id"], on_demand=True)
+                return True
+            return False
+
+    async def skip_to_next_site(self) -> dict[str, Any]:
+        """Mix-Kanal sofort auf die nächste aktivierte Seite umschalten (Neustart des Publishers)."""
+        async with self._lock:
+            sites = self.store.enabled_sites()
+            if len(sites) <= 1:
+                return {"ok": False, "detail": "Mindestens zwei aktivierte Seiten nötig."}
+            order = [s["id"] for s in sites]
+            worker = self.workers.get(MIX_STREAM)
+            mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
+            if mix_on_demand and (worker is None or not worker.is_running()):
+                return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht (On-Demand)."}
+            current_id = None
+            if worker is not None:
+                current_id = worker.mix_site_id or (worker.state.get("cycle") or {}).get("current_site_id")
+            if current_id not in order:
+                current_id = order[0]
+            next_id = order[(order.index(current_id) + 1) % len(order)]
+            await self._stop_locked(worker)
+            self._next_mix_start = 0.0
+            if self.store.settings.get("mix_enabled", True):
+                self._start_locked(
+                    MIX_STREAM, "mix", None, on_demand=mix_on_demand, start_site_id=next_id,
+                )
+            next_site = self.store.get_site(next_id) or {}
+            return {"ok": True, "next_site_id": next_id, "next_site_name": next_site.get("name", next_id)}
+
+    async def skip_on_demand(self, path: str) -> bool:
+        """Aktuelles Video eines laufenden On-Demand-Seitenkanals überspringen (Neustart)."""
+        if not path.startswith(SITE_PATH_PREFIX):
+            return False
+        site = self.store.get_site_by_path(path)
+        if not site or not site.get("enabled", True):
+            return False
+        async with self._lock:
+            worker = self.workers.get(path)
+            if worker is None or not worker.is_running():
+                return False
+            await self._stop_locked(worker)
+            self._start_locked(path, "site", site["id"], on_demand=True)
+            return True
+
+    def worker_running(self, name: str) -> bool:
+        worker = self.workers.get(name)
+        return bool(worker and worker.is_running())
+
+    async def refresh_playlists(self) -> None:
+        await self.scheduler.reset_all()
+        self.preloader.reset_all()
+        self.kick()
+
+    # ------------------------------------------------------------------ Slate
+    async def ensure_slate(self) -> tuple[Path, float, float]:
+        """Erzeugt (einmalig) das Startbild und liefert (Pfad, Start-PTS, Dauer)."""
+        async with self._slate_lock:
+            if self._slate is not None and self._slate[0].exists():
+                return self._slate
+            base_dir = CACHE_DIR / "slate"
+            base_dir.mkdir(parents=True, exist_ok=True)
+            path = base_dir / "slate.ts"
+            bold = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+            regular = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+            vf: str | None = None
+            if os.path.exists(bold) and os.path.exists(regular):
+                vf = (
+                    f"drawtext=fontfile={bold}:text='tube2rtsp':fontcolor=white:fontsize=72:"
+                    f"x=(w-text_w)/2:y=(h-text_h)/2-36,"
+                    f"drawtext=fontfile={regular}:text='Stream startet...':fontcolor=0x9aa4b2:fontsize=30:"
+                    f"x=(w-text_w)/2:y=(h-text_h)/2+52"
+                )
+            last_err = ""
+            variants = [vf, None] if vf else [None]
+            for use_vf in variants:
+                cmd = [
+                    FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                    "-f", "lavfi", "-i", f"color=c=0x0e1117:s=1280x720:r=25:d={SLATE_DURATION}",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                    "-t", str(SLATE_DURATION),
+                ]
+                if use_vf:
+                    cmd += ["-vf", use_vf]
+                cmd += [
+                    "-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage",
+                    "-pix_fmt", "yuv420p", "-g", "25", "-c:a", "aac", "-b:a", "96k",
+                    "-ar", "48000", "-ac", "2", "-muxdelay", "0", "-muxpreload", "0",
+                    "-f", "mpegts", str(path),
+                ]
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+                )
+                _, err = await proc.communicate()
+                if proc.returncode == 0 and path.exists() and path.stat().st_size > 1024:
+                    break
+                last_err = err.decode("utf-8", "replace").strip()[-300:]
+            else:
+                raise RuntimeError(f"Startbild konnte nicht erzeugt werden: {last_err}")
+            proc = await asyncio.create_subprocess_exec(
+                FFPROBE, "-v", "error", "-print_format", "json", "-show_format", str(path),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            out, err = await proc.communicate()
+            if proc.returncode != 0:
+                raise RuntimeError("ffprobe Startbild: " + err.decode("utf-8", "replace")[-200:])
+            fmt = (json.loads(out.decode("utf-8", "replace")) or {}).get("format") or {}
+            start = float(fmt.get("start_time") or 0.0)
+            dur = float(fmt.get("duration") or SLATE_DURATION)
+            self._slate = (path, start, dur)
+            log.info("Startbild erzeugt: Start-PTS %.2fs, Dauer %.2fs", start, dur)
+            return self._slate
+
+    def slate_timing(self) -> tuple[float, float]:
+        """(Start-PTS, Dauer) des Basis-Startbilds – nur nach ensure_slate() gültig."""
+        if self._slate is None:
+            return 0.0, SLATE_DURATION
+        return self._slate[1], self._slate[2]
+
+    async def make_slate_segment(self, cache_dir: Path, offset: float, gap: float = 0.0) -> Segment:
+        base, _, _ = await self.ensure_slate()
+        seg_dir = cache_dir / "seg"
+        seg_dir.mkdir(parents=True, exist_ok=True)
+        out = seg_dir / f"slate-{int(time.time() * 1000)}.ts"
+        cmd = [
+            FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(base),
+            "-c", "copy", "-output_ts_offset", f"{offset:.3f}", "-muxdelay", "0", "-muxpreload", "0",
+            "-f", "mpegts", str(out),
+        ]
+        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        _, err = await proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError("Slate-Remux fehlgeschlagen: " + err.decode("utf-8", "replace")[-200:])
+        proc = await asyncio.create_subprocess_exec(
+            FFPROBE, "-v", "error", "-print_format", "json", "-show_format", str(out),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        probe_out, _ = await proc.communicate()
+        fmt = (json.loads(probe_out.decode("utf-8", "replace")) or {}).get("format") or {}
+        start = float(fmt.get("start_time") or offset)
+        dur = float(fmt.get("duration") or SLATE_DURATION)
+        info = {
+            **SLATE_TITLES, "site_id": "", "site_name": "System", "url": "", "duration": round(dur, 2),
+            "width": 1280, "height": 720, "vcodec": "h264", "acodec": "aac", "reencoded": False,
+            "label": "Startbild", "size": out.stat().st_size if out.exists() else 0, "system": True,
+        }
+        return Segment(uid="", info=info, ts_path=str(out), duration=dur, next_offset=max(start + dur, offset + 0.5) + gap)
+
+    # ------------------------------------------------------------------ Status
+    def worker_status(self, name: str) -> dict[str, Any] | None:
+        worker = self.workers.get(name)
+        if worker is None:
+            return None
+        if worker.task is not None and worker.task.done():
+            # fertig, aber noch nicht vom Supervisor entfernt
+            st = worker.status()
+            st["status"] = "stopped"
+            return st
+        return worker.status()

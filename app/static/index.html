@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>tube2rtsp – Web-Videos als RTSP-Kanal</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css?v=7">
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">▶</div>
+        <div>
+          <h1>tube2rtsp</h1>
+          <p>Web-Videos als RTSP-Kanal für dein Homelab</p>
+        </div>
+      </div>
+      <div class="topbar-status">
+        <span id="mtx-pill" class="pill pill-muted"><span class="dot"></span>MediaMTX …</span>
+        <a class="btn btn-ghost btn-small" href="#logs-card">Logs</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- ============================== Mix-Kanal -->
+    <section class="card hero" id="mix-card">
+      <div class="hero-head">
+        <div>
+          <div class="eyebrow">Mix-Kanal</div>
+          <h2>Ein Stream, alle Seiten</h2>
+        </div>
+        <div class="hero-pills">
+          <span id="mix-status-pill" class="pill pill-muted"><span class="dot"></span>wartet …</span>
+        </div>
+      </div>
+
+      <div class="url-row">
+        <code id="mix-url">rtsp://…/mix</code>
+        <button class="btn btn-small" type="button" data-copy-target="mix-url">URL kopieren</button>
+      </div>
+
+      <div class="now-grid">
+        <div class="now-main">
+          <div class="label-row">
+            <span class="label">Läuft gerade</span>
+            <span id="mix-site-badge" class="badge hidden"></span>
+            <span id="mix-meta" class="meta"></span>
+          </div>
+          <div id="mix-title" class="now-title">–</div>
+          <div class="progress"><div id="mix-progress-bar" class="progress-bar" style="width:0%"></div></div>
+          <div class="progress-meta"><span id="mix-position">0:00</span><span id="mix-duration">0:00</span></div>
+          <div id="mix-detail" class="detail"></div>
+        </div>
+        <div class="now-side">
+          <div class="side-block">
+            <div class="label">Rotation</div>
+            <div id="mix-cycle" class="cycle">–</div>
+          </div>
+          <div class="side-block">
+            <div class="label">Danach</div>
+            <ol id="mix-pending" class="pending"><li class="muted">–</li></ol>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero-actions">
+        <button id="btn-mix-next-site" class="btn btn-primary" type="button" title="Sofort zur nächsten aktivierten Seite springen (Stream startet dabei neu)">⏭ Nächste Seite</button>
+        <button id="btn-mix-restart" class="btn" type="button">↻ Mix neu starten</button>
+        <button id="btn-refresh-lists" class="btn" type="button">⟳ Listen neu laden</button>
+        <span class="hint">Pass-through: Video wird nicht neu kodiert, Ton auf AAC normalisiert.</span>
+      </div>
+    </section>
+
+    <!-- ============================== Seiten -->
+    <section class="section-head">
+      <div>
+        <h2>Seiten</h2>
+        <p class="sub">Reihenfolge = Rotation im Mix. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream.</p>
+      </div>
+      <button id="btn-add-site" class="btn btn-primary" type="button">+ Seite hinzufügen</button>
+    </section>
+    <div id="sites-list" class="sites-grid">
+      <div class="card placeholder">Lade Seiten …</div>
+    </div>
+
+    <!-- ============================== Einstellungen -->
+    <section class="card settings-card" id="settings-card">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">Einstellungen</div>
+          <h2>Wiedergabe &amp; Playlist</h2>
+        </div>
+      </div>
+      <form id="settings-form" class="form-grid settings-grid" autocomplete="off">
+        <label class="field">
+          <span>Videoqualität</span>
+          <select id="set-quality" name="video_quality"></select>
+          <small>Gilt für Auflösungs-/Qualitätsauswahl der Quellen.</small>
+        </label>
+        <label class="field">
+          <span>Listen neu laden alle (Sekunden)</span>
+          <input id="set-refresh" name="refresh_interval" type="number" min="30" max="86400" step="30">
+          <small>Danach beginnt die Auswahl wieder oben in der gewählten Sortierung.</small>
+        </label>
+        <label class="field">
+          <span>Verlauf: zuletzt Gespieltes überspringen (pro Seite)</span>
+          <input id="set-history" name="history_size" type="number" min="0" max="5000" step="10">
+          <small>So viele bereits gespielte Videos werden pro Seite nicht wiederholt.</small>
+        </label>
+        <label class="field">
+          <span>Videos pro Seite vorladen (Vorrat)</span>
+          <input id="set-preload-count" name="preload_per_site" type="number" min="0" max="6" step="1">
+          <small>Nächste Videos im Hintergrund laden und testen, damit sie beim Abspielen sofort bereit sind (0 = aus).</small>
+        </label>
+        <div class="field checks">
+          <label class="check"><input id="set-mix" name="mix_enabled" type="checkbox"> <span>Mix-Kanal aktiv</span></label>
+          <label class="check"><input id="set-mix-ondemand" name="mix_on_demand" type="checkbox"> <span>Mix-Kanal nur bei Bedarf (On-Demand) – startet bei RTSP-Zugriff, stoppt ohne Zuschauer</span></label>
+          <label class="check"><input id="set-preload" name="preload_enabled" type="checkbox"> <span>Vorladen aktiv (Vorrat im Hintergrund aufbauen)</span></label>
+          <label class="check"><input id="set-reencode" name="reencode_fallback" type="checkbox"> <span>Unbekannte Video-Codecs notfalls zu H.264 wandeln</span></label>
+          <small>Der RTSP-Port (<span id="set-port">8554</span>) wird im Container/Template festgelegt.</small>
+        </div>
+        <div class="settings-actions">
+          <button class="btn btn-primary" type="submit">Einstellungen speichern</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- ============================== Logs -->
+    <section class="card logs-card" id="logs-card">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">Diagnose</div>
+          <h2>Logs</h2>
+        </div>
+        <div class="logs-controls">
+          <select id="log-level" title="Mindest-Level">
+            <option value="INFO">INFO</option>
+            <option value="WARNING">WARNING</option>
+            <option value="ERROR">ERROR</option>
+            <option value="DEBUG">DEBUG</option>
+          </select>
+          <button id="btn-logs-refresh" class="btn btn-small" type="button">Aktualisieren</button>
+        </div>
+      </div>
+      <pre id="logs-view" class="logs-view">Lade Logs …</pre>
+    </section>
+
+    <footer class="footer">
+      <span>tube2rtsp <span id="app-version"></span> · RTSP-Server: MediaMTX · Playout: ffmpeg</span>
+      <span>Nur für Quellen nutzen, deren Nutzung/Weitergabe im eigenen Netzwerk erlaubt ist.</span>
+    </footer>
+  </main>
+
+  <!-- ============================== Modal -->
+  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" data-modal-close></div>
+    <div class="modal-panel">
+      <div class="modal-head">
+        <h2 id="modal-title">Seite</h2>
+        <button class="icon-btn" type="button" data-modal-close aria-label="Schließen">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div class="modal-foot">
+        <button id="modal-test" class="btn" type="button">Testen</button>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" type="button" data-modal-close>Abbrechen</button>
+        <button id="modal-save" class="btn btn-primary" type="button">Speichern</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/static/app.js?v=7"></script>
+</body>
+</html>
