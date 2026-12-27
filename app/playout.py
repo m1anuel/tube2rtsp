@@ -538,8 +538,11 @@ class StreamWorker:
                     "Publisher wurde getrennt (keine Zuschauer mehr oder Stream beendet)"
                 )
             if self._switching:
-                # Kein Segment aktiv: Producer kann den Umbruch sofort durchführen.
+                # Kein Segment aktiv: Producer kann den Umbruch durchführen. Die Warteschlange
+                # bleibt dabei unangetastet, damit er das nächste Video ggf. weiterverwenden kann.
                 self._switch_ack.set()
+                await asyncio.sleep(0.05)
+                continue
             try:
                 seg = await asyncio.wait_for(self.queue.get(), timeout=0.5)
             except asyncio.TimeoutError:
@@ -550,10 +553,9 @@ class StreamWorker:
                         exc = pt.exception()
                     raise WorkerError(f"Producer beendet: {exc or 'ohne Fehler'}")
                 continue
-            if self._switching or self.skip_event.is_set():
-                # Während eines Seitenwechsels sind wartende Segmente der alten Seite ungültig.
+            if self.skip_event.is_set():
+                # Sicherheitsnetz: veraltetes Segment verwerfen, falls der Wechsel gerade beginnt.
                 self._discard_segment(seg)
-                self._switch_ack.set()
                 continue
             if self.pending_infos and not seg.info.get("system"):
                 self.pending_infos.popleft()
