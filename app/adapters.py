@@ -77,7 +77,7 @@ class VideoItem:
 
 @dataclass
 class ResolvedStream:
-    mode: str                      # "http" (direkte Datei) oder "ytdlp"
+    mode: str                      # "http" (direkte Datei), "hls" (m3u8) oder "ytdlp"
     url: str
     headers: dict[str, str] = field(default_factory=dict)
     format: str = ""               # yt-dlp Formatausdruck (optional)

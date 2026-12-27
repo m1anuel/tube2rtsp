@@ -1584,6 +1584,10 @@ class StreamWorker:
                             media_path = await self._download_http(
                                 item, resolved, dl_dir, unlimited=unlimited,
                             )
+                        elif resolved.mode == "hls":
+                            media_path = await self._download_hls(
+                                item, resolved, dl_dir, unlimited=unlimited,
+                            )
                         else:
                             media_path = await self._download_ytdlp(
                                 item, resolved, dl_dir, unlimited=unlimited,
@@ -1942,6 +1946,204 @@ class StreamWorker:
         if got != total:
             raise RuntimeError(f"Zusammengesetzte Datei unvollständig ({got}/{total} Bytes)")
 
+    async def _download_hls(
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: bool = False,
+    ) -> Path:
+        """Eigenständiger HLS-Downloader (m3u8 → parallele Segmente → media.ts).
+
+        Deutlich schneller als yt-dlp bei kleinen HLS-Fragmenten (z. B. xHamster) und
+        teilt sich über den Token-Bucket dasselbe globale Limit wie alle anderen Downloads.
+        """
+        try:
+            return await asyncio.to_thread(self._download_hls_sync, item, resolved, dl_dir, unlimited)
+        except PublisherStopped:
+            raise
+        except Exception as exc:
+            if _download_aborted(self):
+                raise PublisherStopped("gestoppt")
+            log.warning("[%s] HLS-Download fehlgeschlagen (%s) – Fallback yt-dlp", self.name, exc)
+            for pat in ("media.ts", "hls-seg-*.ts"):
+                for p in dl_dir.glob(pat):
+                    with contextlib.suppress(FileNotFoundError):
+                        p.unlink()
+            fallback_url = resolved.referer or resolved.url
+            fb = ResolvedStream(
+                mode="ytdlp", url=fallback_url, headers=dict(resolved.headers or {}),
+                format=resolved.format or adapters.default_ytdlp_format(
+                    self.store.settings.get("video_quality", "best"),
+                ),
+                impersonate=True, label=resolved.label, referer=resolved.referer,
+            )
+            return await self._download_ytdlp(item, fb, dl_dir, unlimited=unlimited)
+
+    def _download_hls_sync(
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: bool,
+    ) -> Path:
+        import time as _time
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        from curl_cffi import requests as curl_requests
+
+        headers = dict(resolved.headers or {})
+        headers.setdefault("User-Agent", adapters.USER_AGENT)
+        headers.setdefault("Accept", "*/*")
+
+        def fetch_playlist(url: str) -> tuple[str, str]:
+            sess = curl_requests.Session(impersonate="chrome")
+            resp = None
+            try:
+                resp = sess.get(url, headers=headers, timeout=30, allow_redirects=True)
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"Playlist HTTP {resp.status_code}")
+                return resp.text, str(resp.url)
+            finally:
+                if resp is not None:
+                    with contextlib.suppress(Exception):
+                        resp.close()
+                with contextlib.suppress(Exception):
+                    sess.close()
+
+        text, base_url = fetch_playlist(resolved.url)
+        for _ in range(3):
+            lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            if not any(ln.startswith("#EXT-X-STREAM-INF") for ln in lines):
+                break
+            best_url = ""
+            best_bw = -1
+            for i, ln in enumerate(lines):
+                if not ln.startswith("#EXT-X-STREAM-INF"):
+                    continue
+                m = re.search(r"BANDWIDTH=(\d+)", ln)
+                bw = int(m.group(1)) if m else 0
+                nxt = next((x for x in lines[i + 1:] if not x.startswith("#")), None)
+                if nxt and bw > best_bw:
+                    best_bw = bw
+                    best_url = urljoin(base_url, nxt)
+            if not best_url:
+                raise RuntimeError("HLS-Master ohne Variante")
+            text, base_url = fetch_playlist(best_url)
+
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if any(ln.startswith("#EXT-X-KEY:") and "METHOD=NONE" not in ln.upper() for ln in lines):
+            raise RuntimeError("verschlüsseltes HLS")
+        init_url = ""
+        seg_urls: list[str] = []
+        for ln in lines:
+            if ln.startswith("#EXT-X-MAP:"):
+                m = re.search(r'URI="([^"]+)"', ln)
+                if m:
+                    init_url = urljoin(base_url, m.group(1))
+            elif not ln.startswith("#"):
+                seg_urls.append(urljoin(base_url, ln))
+        if not seg_urls:
+            raise RuntimeError("HLS-Playlist ohne Segmente")
+
+        out_path = dl_dir / "media.ts"
+        total = len(seg_urls)
+        abort = threading.Event()
+        lock = threading.Lock()
+        state = {"done": 0, "bytes": 0, "last": 0.0}
+        log.debug("[%s] HLS: %d Segmente von %s", self.name, total, resolved.url[:100])
+
+        def write_stream(sess: Any, url: str, fh: Any) -> int:
+            resp = sess.get(url, headers=headers, timeout=45, stream=True)
+            got = 0
+            try:
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"HTTP {resp.status_code}")
+                for chunk in resp.iter_content(CHUNK):
+                    if abort.is_set() or _download_aborted(self):
+                        raise PublisherStopped("gestoppt")
+                    if not chunk:
+                        continue
+                    if not unlimited:
+                        DOWNLOAD_LIMITER.consume(len(chunk))
+                    fh.write(chunk)
+                    got += len(chunk)
+            finally:
+                with contextlib.suppress(Exception):
+                    resp.close()
+            return got
+
+        # Init-Segment (falls vorhanden, z. B. fMP4-HLS) zuerst laden
+        init_bytes = 0
+        if init_url:
+            sess = curl_requests.Session(impersonate="chrome")
+            try:
+                with open(out_path, "wb") as fh:
+                    init_bytes = write_stream(sess, init_url, fh)
+            finally:
+                with contextlib.suppress(Exception):
+                    sess.close()
+
+        def fetch_seg(idx: int, url: str) -> tuple[int, Path]:
+            part_path = dl_dir / f"hls-seg-{idx:05d}.ts"
+            last_exc: Exception | None = None
+            for attempt in range(3):
+                if abort.is_set() or _download_aborted(self):
+                    raise PublisherStopped("gestoppt")
+                sess = None
+                try:
+                    sess = curl_requests.Session(impersonate="chrome")
+                    with open(part_path, "wb") as fh:
+                        got = write_stream(sess, url, fh)
+                    if got < 100:
+                        raise RuntimeError("Segment leer")
+                    with lock:
+                        state["done"] += 1
+                        state["bytes"] += got
+                        now = _time.monotonic()
+                        if now - state["last"] >= 0.5:
+                            state["last"] = now
+                            d = state["done"]
+                            self._progress(item, f"Lade HLS … {d}/{total} Segmente", d, total)
+                    return idx, part_path
+                except PublisherStopped:
+                    raise
+                except Exception as exc:
+                    last_exc = exc
+                    with contextlib.suppress(FileNotFoundError):
+                        part_path.unlink()
+                    if attempt == 2 or _download_aborted(self):
+                        raise
+                    _time.sleep(0.4 * (attempt + 1))
+                finally:
+                    if sess is not None:
+                        with contextlib.suppress(Exception):
+                            sess.close()
+            raise RuntimeError(f"Segment {idx} fehlgeschlagen: {last_exc}")
+
+        parts: dict[int, Path] = {}
+        workers = min(12, total)
+        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hls")
+        try:
+            futs = {pool.submit(fetch_seg, i, u): i for i, u in enumerate(seg_urls)}
+            for fut in as_completed(futs):
+                idx, part_path = fut.result()
+                parts[idx] = part_path
+        except BaseException:
+            abort.set()
+            for f in futs:
+                f.cancel()
+            raise
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+        with open(out_path, "ab" if init_url else "wb") as out:
+            for i in range(total):
+                part_path = parts.get(i)
+                if part_path is None or not part_path.exists():
+                    raise RuntimeError(f"Segment {i} fehlt")
+                with open(part_path, "rb") as pf:
+                    shutil.copyfileobj(pf, out, 1024 * 1024)
+                with contextlib.suppress(FileNotFoundError):
+                    part_path.unlink()
+        size = out_path.stat().st_size
+        if size < 1024:
+            raise RuntimeError("HLS-Download zu klein")
+        self._progress(item, f"Geladen ({human_bytes(size)})", size, size)
+        return out_path
+
     async def _download_ytdlp(
         self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: bool = False,
     ) -> Path:
@@ -2237,6 +2439,7 @@ class _PreloadDownloader:
     _download_http = StreamWorker._download_http
     _download_http_sync = StreamWorker._download_http_sync
     _download_parallel = StreamWorker._download_parallel
+    _download_hls = StreamWorker._download_hls
     _download_ytdlp = StreamWorker._download_ytdlp
 
     def __init__(self, name: str, stop_event: asyncio.Event, store: ConfigStore, progress_cb: Any) -> None:
@@ -2254,6 +2457,8 @@ class _PreloadDownloader:
     ) -> Path:
         if resolved.mode == "http":
             return await self._download_http(item, resolved, dl_dir, unlimited=unlimited)
+        if resolved.mode == "hls":
+            return await self._download_hls(item, resolved, dl_dir, unlimited=unlimited)
         return await self._download_ytdlp(item, resolved, dl_dir, unlimited=unlimited)
 
 
