@@ -158,6 +158,45 @@ class PlaylistManager:
         for site in self.store.sites:
             await self.reset_site(site["id"], clear_history=False)
 
+    async def refresh_all_lists(self) -> int:
+        """Alle aktivierten Listen neu laden (Seite 1) und die Auswahl wieder oben beginnen lassen."""
+        count = 0
+        for site in self.store.enabled_sites():
+            site_id = site["id"]
+            rt = self.runtime(site_id)
+            try:
+                adapter = adapters.get_adapter(site)
+            except Exception as exc:
+                log.warning("%s: Adapter nicht verfügbar: %s", site.get("name", site_id), exc)
+                continue
+            sort_key = site.get("sort") or (adapters.adapter_sorts(site) or [{"key": ""}])[0]["key"]
+            async with self._lock(site_id):
+                try:
+                    items = await adapter.list_page(site, sort_key, 1)
+                except Exception as exc:
+                    msg = str(exc) or exc.__class__.__name__
+                    rt.last_error = msg
+                    log.warning("%s: Liste konnte nicht neu geladen werden: %s", site.get("name", site_id), msg[:200])
+                    continue
+                now = time.time()
+                rt.upcoming.clear()
+                rt.upcoming_ids.clear()
+                for it in items:
+                    if it.id in rt.upcoming_ids:
+                        continue
+                    rt.upcoming.append(it)
+                    rt.upcoming_ids.add(it.id)
+                rt.next_page = 2 if items else 1
+                rt.last_refresh = now
+                rt.last_success = now
+                rt.last_error = ""
+                count += 1
+                log.info(
+                    "%s: Liste neu geladen (%d Einträge, Sortierung %s)",
+                    site.get("name", site_id), len(items), sort_key,
+                )
+        return count
+
     def release(self, uid: str) -> None:
         self.in_use.discard(uid)
 
@@ -247,13 +286,17 @@ class PlaylistManager:
         site_id = site["id"]
         rt = self.runtime(site_id)
         settings = self.store.settings
-        refresh_interval = float(settings.get("refresh_interval", 600))
         adapter = adapters.get_adapter(site)
         sort_key = site.get("sort") or (adapters.adapter_sorts(site) or [{"key": ""}])[0]["key"]
 
         async with self._lock(site_id):
             self._trim_history(rt)
             now = time.time()
+            try:
+                refresh_minutes = float(settings.get("refresh_interval_minutes", 10) or 10)
+            except Exception:
+                refresh_minutes = 10.0
+            refresh_interval = max(1.0, refresh_minutes * 60.0)
             if rt.last_refresh <= 0 or now - rt.last_refresh >= refresh_interval:
                 # Neuer Durchlauf: oben in der aktuellen Sortierung beginnen.
                 rt.upcoming.clear()

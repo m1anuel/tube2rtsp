@@ -126,9 +126,9 @@
           <small data-i18n="set_quality_help">Gilt für Auflösungs-/Qualitätsauswahl der Quellen.</small>
         </label>
         <label class="field">
-          <span data-i18n="set_refresh_label">Listen neu laden alle (Sekunden)</span>
-          <input id="set-refresh" name="refresh_interval" type="number" min="30" max="86400" step="30">
-          <small data-i18n="set_refresh_help">Danach beginnt die Auswahl wieder oben in der gewählten Sortierung.</small>
+          <span data-i18n="set_refresh_label">Listen neu laden alle (Minuten)</span>
+          <input id="set-refresh" name="refresh_interval_minutes" type="number" min="1" max="1440" step="1">
+          <small data-i18n="set_refresh_help">Die Listen werden automatisch im Hintergrund neu geladen; danach beginnt die Auswahl wieder oben in der gewählten Sortierung.</small>
         </label>
         <label class="field">
           <span data-i18n="set_history_label">Verlauf: zuletzt Gespieltes überspringen (pro Seite)</span>
@@ -212,6 +212,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=14"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 </html>

@@ -2513,6 +2513,8 @@ class WorkerManager:
         self._wake = asyncio.Event()
         self._supervisor: asyncio.Task | None = None
         self._next_start: dict[str, float] = {}
+        self._list_refresh_task: asyncio.Task | None = None
+        self._last_list_refresh = time.monotonic()
         self._slate: tuple[Path, float, float] | None = None
         self._slate_lock = asyncio.Lock()
         self._last_config_paths: set[str] = set()
@@ -2521,9 +2523,16 @@ class WorkerManager:
     async def startup(self) -> None:
         await self.preloader.start()
         await self.sync_paths()
+        self._last_list_refresh = time.monotonic()
+        self._list_refresh_task = asyncio.create_task(self._list_refresh_loop(), name="list-refresh")
         self._supervisor = asyncio.create_task(self._supervise(), name="worker-supervisor")
 
     async def shutdown(self) -> None:
+        if self._list_refresh_task is not None:
+            self._list_refresh_task.cancel()
+            with contextlib.suppress(BaseException):
+                await self._list_refresh_task
+            self._list_refresh_task = None
         if self._supervisor is not None:
             self._supervisor.cancel()
             with contextlib.suppress(BaseException):
@@ -2831,9 +2840,37 @@ class WorkerManager:
         return bool(worker and worker.is_running())
 
     async def refresh_playlists(self) -> None:
+        self._last_list_refresh = time.monotonic()
         await self.scheduler.reset_all()
         self.preloader.reset_all()
         self.kick()
+
+    def force_list_refresh(self) -> None:
+        """Beim nächsten Durchlauf der Refresh-Schleife sofort alle Listen neu laden."""
+        self._last_list_refresh = 0.0
+
+    async def _list_refresh_loop(self) -> None:
+        while True:
+            await asyncio.sleep(2.0)
+            try:
+                minutes = int(self.store.settings.get("refresh_interval_minutes", 10) or 10)
+            except Exception:
+                minutes = 10
+            if minutes <= 0:
+                minutes = 10
+            interval = minutes * 60.0
+            if time.monotonic() - self._last_list_refresh < interval:
+                continue
+            self._last_list_refresh = time.monotonic()
+            try:
+                n = await self.scheduler.refresh_all_lists()
+                log.info("Automatischer Listen-Refresh: %d Seite(n) neu geladen", n)
+                self.preloader.kick()
+                self.kick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Automatischer Listen-Refresh fehlgeschlagen")
 
     # ------------------------------------------------------------------ Slate
     async def ensure_slate(self) -> tuple[Path, float, float]:

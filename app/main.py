@@ -37,7 +37,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.14.0"
+APP_VERSION = "1.15.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 
@@ -555,6 +555,9 @@ async def api_settings_put(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         # Mindestdauer geändert: gefilterte Videos neu bewerten und Vorrat neu aufbauen.
         app.state.scheduler.clear_filtered()
         app.state.manager.preloader.reset_all()
+    if int(old.get("refresh_interval_minutes", 10)) != int(new.get("refresh_interval_minutes", 10)):
+        # Neues Intervall gespeichert: Listen sofort neu laden und Timer neu starten.
+        app.state.manager.force_list_refresh()
     app.state.manager.kick()
     return {"ok": True, "settings": _public_settings(store)}
 

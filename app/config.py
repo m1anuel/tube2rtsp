@@ -21,7 +21,7 @@ CACHE_DIR = CONFIG_DIR / "cache"
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "video_quality": "best",      # best | 1080 | 720 | 480
-    "refresh_interval": 600,      # Sekunden, bis die Popular-Liste neu geladen wird
+    "refresh_interval_minutes": 10,  # Minuten, bis die Listen automatisch neu geladen werden
     "history_size": 150,          # so viele zuletzt gespielte Videos pro Seite überspringen
     "min_video_minutes": 0,       # Mindestdauer der verwendeten Videos in Minuten (0 = aus)
     "reencode_fallback": True,    # unbekannte Codecs notfalls zu H.264 wandeln
@@ -53,7 +53,17 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     out = copy.deepcopy(DEFAULT_SETTINGS)
     if raw.get("video_quality") in QUALITY_CHOICES:
         out["video_quality"] = raw["video_quality"]
-    out["refresh_interval"] = clamp_int(raw.get("refresh_interval", 600), 30, 86400, 600)
+    # Migration: alte Einstellung in Sekunden -> Minuten
+    if "refresh_interval_minutes" in raw:
+        refresh_minutes = clamp_int(raw.get("refresh_interval_minutes", 10), 1, 1440, 10)
+    elif "refresh_interval" in raw:
+        try:
+            refresh_minutes = clamp_int(round(int(raw.get("refresh_interval", 600)) / 60), 1, 1440, 10)
+        except Exception:
+            refresh_minutes = 10
+    else:
+        refresh_minutes = 10
+    out["refresh_interval_minutes"] = refresh_minutes
     out["history_size"] = clamp_int(raw.get("history_size", 150), 0, 5000, 150)
     out["min_video_minutes"] = clamp_int(raw.get("min_video_minutes", 0), 0, 600, 0)
     if "reencode_fallback" in raw:

@@ -29,8 +29,8 @@
       settings_title: 'Wiedergabe & Playlist',
       set_quality_label: 'Videoqualität',
       set_quality_help: 'Gilt für Auflösungs-/Qualitätsauswahl der Quellen.',
-      set_refresh_label: 'Listen neu laden alle (Sekunden)',
-      set_refresh_help: 'Danach beginnt die Auswahl wieder oben in der gewählten Sortierung.',
+      set_refresh_label: 'Listen neu laden alle (Minuten)',
+      set_refresh_help: 'Die Listen werden automatisch im Hintergrund neu geladen; danach beginnt die Auswahl wieder oben in der gewählten Sortierung.',
       set_history_label: 'Verlauf: zuletzt Gespieltes überspringen (pro Seite)',
       set_history_help: 'So viele bereits gespielte Videos werden pro Seite nicht wiederholt.',
       set_min_label: 'Mindestdauer der Videos (Minuten)',
@@ -261,8 +261,8 @@
       settings_title: 'Playback & playlist',
       set_quality_label: 'Video quality',
       set_quality_help: 'Controls resolution/quality selection of the sources.',
-      set_refresh_label: 'Reload lists every (seconds)',
-      set_refresh_help: 'Afterwards selection starts again at the top of the chosen sort order.',
+      set_refresh_label: 'Reload lists every (minutes)',
+      set_refresh_help: 'Lists are reloaded automatically in the background; afterwards selection starts again at the top of the chosen sort order.',
       set_history_label: 'History: skip recently played (per site)',
       set_history_help: 'This many already played videos are not repeated per site.',
       set_min_label: 'Minimum video duration (minutes)',
@@ -1165,7 +1165,7 @@
     const qualities = (S.presets && S.presets.qualities) || [];
     const sel = $('#set-quality');
     sel.innerHTML = qualities.map((q) => `<option value="${esc(q.value)}" ${q.value === settings.video_quality ? 'selected' : ''}>${esc(t('quality_' + q.value) === 'quality_' + q.value ? q.label : t('quality_' + q.value))}</option>`).join('');
-    $('#set-refresh').value = settings.refresh_interval ?? 600;
+    $('#set-refresh').value = settings.refresh_interval_minutes ?? 10;
     $('#set-history').value = settings.history_size ?? 150;
     $('#set-min-duration').value = settings.min_video_minutes ?? 0;
     $('#set-preload-count').value = settings.preload_count ?? 2;
@@ -1181,7 +1181,7 @@
     e.preventDefault();
     const body = {
       video_quality: $('#set-quality').value,
-      refresh_interval: parseInt($('#set-refresh').value, 10) || 600,
+      refresh_interval_minutes: Math.max(1, Math.min(1440, parseInt($('#set-refresh').value, 10) || 10)),
       history_size: parseInt($('#set-history').value, 10) || 0,
       min_video_minutes: Math.max(0, Math.min(600, parseInt($('#set-min-duration').value, 10) || 0)),
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
