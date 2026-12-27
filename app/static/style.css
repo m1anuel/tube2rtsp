@@ -74,6 +74,7 @@ code { font-family: var(--mono); }
 }
 .brand h1 { font-size: 1.2rem; }
 .brand p { color: var(--muted); font-size: 0.82rem; }
+.brand .topbar-next { margin-left: 6px; white-space: nowrap; }
 .topbar-status { display: flex; align-items: center; gap: 10px; }
 
 main.wrap { padding: 26px 0 40px; display: flex; flex-direction: column; gap: 22px; }
