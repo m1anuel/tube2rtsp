@@ -247,8 +247,9 @@
         detailEl.textContent = 'In den Einstellungen „Mix-Kanal aktiv“ einschalten.';
         detailEl.classList.remove('error');
       } else if (status === 'idle') {
+        const closeAfter = (S.status && S.status.settings && S.status.settings.ondemand_close_after) || 120;
         titleEl.textContent = 'Mix-Kanal ist im On-Demand-Modus';
-        detailEl.textContent = 'Startet automatisch, sobald ein RTSP-Client auf die Mix-URL verbindet, und stoppt nach ca. 15 s ohne Zuschauer.';
+        detailEl.textContent = `Startet automatisch, sobald ein RTSP-Client auf die Mix-URL verbindet, und stoppt nach ca. ${closeAfter} s ohne Zuschauer.`;
         detailEl.classList.remove('error');
         idleMode = true;
       } else if (status === 'stopped') {
@@ -574,6 +575,7 @@
     $('#set-refresh').value = settings.refresh_interval ?? 600;
     $('#set-history').value = settings.history_size ?? 150;
     $('#set-preload-count').value = settings.preload_per_site ?? 2;
+    $('#set-ondemand-close').value = settings.ondemand_close_after ?? 120;
     $('#set-mix').checked = settings.mix_enabled !== false;
     $('#set-mix-ondemand').checked = settings.mix_on_demand !== false;
     $('#set-preload').checked = settings.preload_enabled !== false;
@@ -588,6 +590,7 @@
       refresh_interval: parseInt($('#set-refresh').value, 10) || 600,
       history_size: parseInt($('#set-history').value, 10) || 0,
       preload_per_site: Math.max(0, Math.min(6, parseInt($('#set-preload-count').value, 10) || 0)),
+      ondemand_close_after: Math.max(5, Math.min(3600, parseInt($('#set-ondemand-close').value, 10) || 120)),
       mix_enabled: $('#set-mix').checked,
       mix_on_demand: $('#set-mix-ondemand').checked,
       preload_enabled: $('#set-preload').checked,

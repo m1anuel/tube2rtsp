@@ -37,7 +37,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 
@@ -538,10 +538,13 @@ async def api_settings_put(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     mix_mode_changed = any(
         bool(old.get(k, True)) != bool(new.get(k, True)) for k in ("mix_enabled", "mix_on_demand")
     )
+    close_after_changed = int(old.get("ondemand_close_after", 120)) != int(new.get("ondemand_close_after", 120))
+    if close_after_changed:
+        # MediaMTX-Pfade sofort mit dem neuen Nachlauf aktualisieren (Mix + Seitenkanäle).
+        await app.state.manager.sync_paths()
     if mix_mode_changed:
         await app.state.manager.apply_mix_mode()
-    else:
-        app.state.manager.kick()
+    app.state.manager.kick()
     return {"ok": True, "settings": _public_settings(store)}
 
 

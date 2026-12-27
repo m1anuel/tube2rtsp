@@ -1673,12 +1673,13 @@ class WorkerManager:
 
     # ------------------------------------------------------------------ MediaMTX-Pfade
     def _ondemand_cfg(self) -> dict[str, Any]:
+        close_after = max(5, min(3600, int(self.store.settings.get("ondemand_close_after", 120) or 120)))
         return {
             "source": "publisher",
             "runOnDemand": ONDEMAND_CMD,
             "runOnDemandRestart": False,
             "runOnDemandStartTimeout": "30s",
-            "runOnDemandCloseAfter": "15s",
+            "runOnDemandCloseAfter": f"{close_after}s",
             "overridePublisher": True,
         }
 

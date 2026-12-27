@@ -26,6 +26,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "reencode_fallback": True,    # unbekannte Codecs notfalls zu H.264 wandeln
     "mix_enabled": True,          # Mix-Kanal aktiv
     "mix_on_demand": True,        # Mix nur bei RTSP-Zugriff starten, ohne Zuschauer stoppen
+    "ondemand_close_after": 120,  # Sekunden, die On-Demand-Streams ohne Zuschauer weiterlaufen
     "preload_enabled": True,      # nächste Videos im Hintergrund vorladen/testen
     "preload_per_site": 2,        # so viele Videos pro Seite im Vorrat halten
     "rtsp_port": 8554,
@@ -59,6 +60,7 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         out["mix_enabled"] = bool(raw["mix_enabled"])
     if "mix_on_demand" in raw:
         out["mix_on_demand"] = bool(raw["mix_on_demand"])
+    out["ondemand_close_after"] = clamp_int(raw.get("ondemand_close_after", 120), 5, 3600, 120)
     if "preload_enabled" in raw:
         out["preload_enabled"] = bool(raw["preload_enabled"])
     out["preload_per_site"] = clamp_int(raw.get("preload_per_site", 2), 0, 6, 2)

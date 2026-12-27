@@ -8,8 +8,8 @@ A web UI manages sites, sort orders, playback settings, background preloading, a
 
 - **Mix channel** at `rtsp://<host>:<rtsp-port>/mix`: plays active sites in order and switches to
   the next site after a configurable number of videos. With the on-demand switch enabled (default)
-  it starts when a client connects and stops after about 15 seconds without readers; disable the
-  switch to keep it running continuously.
+  it starts when a client connects and keeps streaming for a configurable time without readers
+  (default 120 seconds) before it stops; disable the switch to keep it running continuously.
 - **Per-site channels** at `rtsp://<host>:<rtsp-port>/site-<slug>`: start when a client connects
   and stop automatically when nobody is watching.
 - **Web UI** at `http://<host>:<web-port>/`: add, edit, remove, reorder, enable, and test sites;
@@ -83,6 +83,7 @@ sort order, and description.
 | Preload pool size | Ready videos per site; zero disables the pool |
 | Mix channel enabled | Make the mix channel available |
 | Mix channel on demand | Start the mix channel only on RTSP access and stop it when idle; disable for an always-on mix |
+| On-demand grace period | Seconds on-demand streams keep running without readers before they stop (5–3600, default 120) |
 | Preload enabled | Preload and pre-test upcoming videos |
 | Codec fallback to H.264 | Convert unsupported video codecs |
 | RTSP port | Display only; set through the deployment environment |
