@@ -182,7 +182,7 @@
       nextBtn.title = enabledCount < 2
         ? 'Mindestens zwei aktivierte Seiten nötig'
         : (!mixRunning ? 'Mix-Kanal läuft gerade nicht (On-Demand)'
-          : 'Sofort zur nächsten aktivierten Seite springen (Stream startet dabei neu)');
+          : 'Sofort zur nächsten aktivierten Seite springen (Stream bleibt verbunden)');
     }
     const restartBtn = $('#btn-mix-restart');
     if (restartBtn) {
@@ -1131,7 +1131,7 @@
     $('#btn-mix-next-site').addEventListener('click', async () => {
       try {
         const res = await api('/api/mix/next-site', { method: 'POST' });
-        toast(`Wechsle zu „${res.next_site_name || 'nächste Seite'}“ – Mix startet neu, Zuschauer ggf. neu verbinden.`);
+        toast(`Wechsle zu „${res.next_site_name || 'nächste Seite'}“ – Stream bleibt verbunden.`);
         S.lastSitesSig = '';
         await refreshStatus();
       } catch (e) { toast(e.message, true); }

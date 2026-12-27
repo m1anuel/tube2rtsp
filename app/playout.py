@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -60,6 +61,18 @@ class PublisherStopped(Exception):
 
 class WorkerError(Exception):
     pass
+
+
+class SegmentSwitchAborted(Exception):
+    """Aktuelles Segment wird wegen eines Seitenwechsels vorzeitig beendet (Publisher bleibt an)."""
+
+
+def _download_aborted(obj: Any) -> bool:
+    """Download-Abbruch prüfen (Worker-Stopp oder laufender Seitenwechsel)."""
+    if obj.stop_event.is_set():
+        return True
+    ev = getattr(obj, "_prepare_cancel", None)
+    return bool(ev is not None and ev.is_set())
 
 
 # ============================================================================ MediaMTX
@@ -292,6 +305,14 @@ class StreamWorker:
         self.failed_attempts = 0
         self.mix_site_id: str | None = None
         self.mix_videos_on_site = 0
+        # Sanfter Seitenwechsel: Publisher/RTSP-Verbindung bleibt bestehen, der
+        # Producer verwirft die alte Seite und springt zur angeforderten Seite.
+        self.skip_event = asyncio.Event()
+        self._switch_ack = asyncio.Event()
+        self._switching = False
+        self._switch_target: str | None = None
+        self._epoch = 0
+        self._prepare_cancel = threading.Event()
         self._cleanup_done = False
         self._ffmpeg_lines: deque[str] = deque(maxlen=12)
         self._slate_sent_for_wait = 0.0
@@ -340,6 +361,21 @@ class StreamWorker:
             except Exception:
                 pass
         self._cleanup()
+
+    def request_next_site(self, site_id: str) -> None:
+        """Mix-Stream auf die nächste Seite umschalten, ohne den Publisher zu trennen."""
+        if self.kind != "mix":
+            return
+        self._switch_target = site_id
+        self._epoch += 1
+        if not self._switching:
+            self._switch_ack.clear()
+            self._switching = True
+        self.mix_site_id = site_id
+        self.mix_videos_on_site = 0
+        self.skip_event.set()
+        site = self.store.get_site(site_id) or {}
+        log.info("[%s] Seitenwechsel angefordert: %s", self.name, site.get("name", site_id))
 
     # ------------------------------------------------------------------ Lebenszyklus
     async def _run_guarded(self) -> None:
@@ -477,6 +513,9 @@ class StreamWorker:
                 raise PublisherStopped(
                     "Publisher wurde getrennt (keine Zuschauer mehr oder Stream beendet)"
                 )
+            if self._switching:
+                # Kein Segment aktiv: Producer kann den Umbruch sofort durchführen.
+                self._switch_ack.set()
             try:
                 seg = await asyncio.wait_for(self.queue.get(), timeout=0.5)
             except asyncio.TimeoutError:
@@ -486,6 +525,11 @@ class StreamWorker:
                     with contextlib.suppress(BaseException):
                         exc = pt.exception()
                     raise WorkerError(f"Producer beendet: {exc or 'ohne Fehler'}")
+                continue
+            if self._switching or self.skip_event.is_set():
+                # Während eines Seitenwechsels sind wartende Segmente der alten Seite ungültig.
+                self._discard_segment(seg)
+                self._switch_ack.set()
                 continue
             if self.pending_infos and not seg.info.get("system"):
                 self.pending_infos.popleft()
@@ -497,8 +541,31 @@ class StreamWorker:
             if not info.get("system"):
                 self.state["played_count"] += 1
             self._writing_seg = seg
-            ok = await self._send_file(seg.ts_path)
-            self._writing_seg = None
+            aborted = False
+            try:
+                ok = await self._send_file(seg.ts_path, allow_switch_abort=True)
+            except SegmentSwitchAborted:
+                aborted = True
+                ok = False
+            finally:
+                self._writing_seg = None
+            if aborted:
+                # Aktuelles Video mittendrin beenden und die Zeitachse dort fortsetzen,
+                # wo der Publisher aufgehört hat – die RTSP-Verbindung bleibt bestehen.
+                elapsed = max(0.0, time.time() - float(info.get("started_at") or time.time()))
+                base = seg.info.get("offset")
+                if base is None:
+                    base = max(0.0, seg.next_offset - seg.duration)
+                self.next_offset = float(base) + elapsed + GAP
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(seg.ts_path)
+                if seg.uid:
+                    self.held.discard(seg.uid)
+                    self.scheduler.release(seg.uid)
+                self.state["current"] = None
+                self.state["position"] = None
+                self._switch_ack.set()
+                continue
             self.state["current"] = None
             self.state["position"] = None
             if seg.uid:
@@ -511,7 +578,7 @@ class StreamWorker:
                     break
                 raise PublisherStopped("Publisher hat das nächste Segment nicht angenommen")
 
-    async def _send_file(self, path: str | Path) -> bool:
+    async def _send_file(self, path: str | Path, allow_switch_abort: bool = False) -> bool:
         proc = self.proc
         if proc is None or proc.stdin is None:
             return False
@@ -520,12 +587,16 @@ class StreamWorker:
                 while True:
                     if self.stop_event.is_set():
                         return False
+                    if allow_switch_abort and self.skip_event.is_set():
+                        raise SegmentSwitchAborted()
                     chunk = fh.read(CHUNK)
                     if not chunk:
                         break
                     proc.stdin.write(chunk)
                     await proc.stdin.drain()
             return not self.stop_event.is_set()
+        except SegmentSwitchAborted:
+            raise
         except (BrokenPipeError, ConnectionResetError, RuntimeError, OSError) as exc:
             if not self.stop_event.is_set():
                 log.debug("[%s] Schreiben zum Publisher abgebrochen: %s", self.name, exc)
@@ -536,8 +607,36 @@ class StreamWorker:
             await asyncio.wait_for(self.stop_event.wait(), timeout=seconds)
 
     # ------------------------------------------------------------------ Producer
+    async def _apply_switch(self) -> None:
+        """Sanften Seitenwechsel abschließen (Publisher bleibt verbunden)."""
+        try:
+            await asyncio.wait_for(self._switch_ack.wait(), timeout=8.0)
+        except asyncio.TimeoutError:
+            log.warning("[%s] Seitenwechsel: Consumer hat nicht rechtzeitig bestätigt", self.name)
+        # Alle noch wartenden Segmente stammen von der alten Seite bzw. alten Zeitachse.
+        while True:
+            try:
+                seg = self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            self._discard_segment(seg)
+        self.pending_infos.clear()
+        target = self._switch_target
+        self._switch_target = None
+        if target:
+            self.mix_site_id = target
+            self.mix_videos_on_site = 0
+        self.skip_event.clear()
+        self._switch_ack.clear()
+        self._switching = False
+        name = (self.store.get_site(target) or {}).get("name", target) if target else ""
+        log.info("[%s] Seitenwechsel ohne Stream-Neustart: %s", self.name, name)
+
     async def _producer_loop(self) -> None:
         while not self.stop_event.is_set():
+            if self.skip_event.is_set():
+                await self._apply_switch()
+                continue
             # Warten, falls die Warteschlange voll ist
             if self.queue.full():
                 await self._sleep(0.15)
@@ -549,10 +648,16 @@ class StreamWorker:
             except Exception as exc:
                 log.warning("[%s] Auswahl fehlgeschlagen: %s", self.name, exc)
                 item = None
+            if self.skip_event.is_set():
+                # Auswahl fiel mit dem Seitenwechsel zusammen: Video wieder freigeben.
+                if item is not None and not self.manager.preloader.give_back(item):
+                    self.scheduler.release(item.uid)
+                continue
             if item is None:
                 self.state["detail"] = "Warte auf Videos …"
                 self._set_prefetch(None)
-                await self._sleep(2.0)
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self.skip_event.wait(), timeout=2.0)
                 continue
             self.state["detail"] = ""
             self.held.add(item.uid)
@@ -560,8 +665,44 @@ class StreamWorker:
                 "id": item.site_id, "name": item.site_name, "adapter": "", "base_url": "", "config": {},
             }
             log.info("[%s] Nächstes Video: %s – %s", self.name, item.site_name, item.title[:100])
+            self._prepare_cancel.clear()
+            prepare_task = asyncio.create_task(self._prepare(item, site))
+            skip_task = asyncio.create_task(self.skip_event.wait())
             try:
-                seg = await self._prepare(item, site)
+                done, _ = await asyncio.wait(
+                    {prepare_task, skip_task}, return_when=asyncio.FIRST_COMPLETED,
+                )
+            except asyncio.CancelledError:
+                self._prepare_cancel.set()
+                for task in (prepare_task, skip_task):
+                    if not task.done():
+                        task.cancel()
+                with contextlib.suppress(BaseException):
+                    await asyncio.gather(prepare_task, skip_task, return_exceptions=True)
+                raise
+            if skip_task in done:
+                # Seitenwechsel: laufende Vorbereitung abbrechen, nichts von der alten Seite senden.
+                self._prepare_cancel.set()
+                if not prepare_task.done():
+                    prepare_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await prepare_task
+                if prepare_task.done() and not prepare_task.cancelled():
+                    exc: BaseException | None = None
+                    with contextlib.suppress(BaseException):
+                        exc = prepare_task.exception()
+                    if exc is None:
+                        self._discard_segment(prepare_task.result())
+                    else:
+                        self.scheduler.release(item.uid)
+                self.held.discard(item.uid)
+                self._set_prefetch(None)
+                continue
+            skip_task.cancel()
+            with contextlib.suppress(BaseException):
+                await skip_task
+            try:
+                seg = prepare_task.result()
             except asyncio.CancelledError:
                 raise
             except PublisherStopped:
@@ -579,9 +720,14 @@ class StreamWorker:
                 self._set_prefetch(None)
                 continue
             self._set_prefetch(None)
-            # Segment in die Warteschlange geben (mit Stop-Prüfung)
+            if self.skip_event.is_set():
+                self._discard_segment(seg)
+                continue
+            # Segment in die Warteschlange geben (mit Stop-/Wechsel-Prüfung)
             queued = False
             while not self.stop_event.is_set():
+                if self.skip_event.is_set():
+                    break
                 try:
                     self.queue.put_nowait(seg)
                     queued = True
@@ -590,6 +736,8 @@ class StreamWorker:
                     await self._sleep(0.15)
             if not queued:
                 self._discard_segment(seg)
+                if self.skip_event.is_set() and not self.stop_event.is_set():
+                    continue
                 return
             self.pending_infos.append(dict(seg.info))
             while len(self.pending_infos) > 6:
@@ -614,7 +762,7 @@ class StreamWorker:
             await self._sleep(0.2)
             if self.stop_event.is_set():
                 break
-            if self._remuxing:
+            if self._remuxing or self._switching:
                 continue
             if not self.queue.empty():
                 continue
@@ -623,6 +771,7 @@ class StreamWorker:
                 continue
             # Zeitscheibe synchron reservieren, damit der Producer nicht in die
             # gleiche PTS-Region rutscht, während das Slate-Segment erzeugt wird.
+            epoch = self._epoch
             offset = self.next_offset
             self.next_offset = offset + step
             try:
@@ -635,6 +784,8 @@ class StreamWorker:
             cur2 = self._writing_seg
             discard = (
                 self.stop_event.is_set()
+                or self._switching
+                or self._epoch != epoch
                 or not self.queue.empty()
                 or (cur2 is not None and not cur2.info.get("system"))
             )
@@ -710,6 +861,7 @@ class StreamWorker:
         settings = self.store.settings
         preloader = self.manager.preloader
         dl_dir: Path | None = None
+        gave_back = False
         try:
             def _on_preload_wait(entry: PreloadEntry) -> None:
                 # Solange ein bereits zugewiesenes Vorrat-Video noch lädt, Fortschritt anzeigen,
@@ -723,7 +875,7 @@ class StreamWorker:
             try:
                 entry = await preloader.acquire(item, _on_preload_wait)
             except asyncio.CancelledError:
-                preloader.give_back(item)
+                gave_back = preloader.give_back(item)
                 raise
             try:
                 if entry is not None:
@@ -759,6 +911,11 @@ class StreamWorker:
             finally:
                 if entry is not None:
                     preloader.release(item)
+        except asyncio.CancelledError:
+            # Bei Seitenwechsel/Stopp freigeben, außer das Video liegt wieder im Vorrat.
+            if not gave_back:
+                self.scheduler.release(item.uid)
+            raise
         finally:
             if dl_dir is not None:
                 shutil.rmtree(dl_dir, ignore_errors=True)
@@ -835,7 +992,7 @@ class StreamWorker:
             except PublisherStopped:
                 raise
             except Exception as exc:
-                if self.stop_event.is_set():
+                if _download_aborted(self):
                     raise PublisherStopped("gestoppt")
                 log.warning(
                     "[%s] Paralleler Download fehlgeschlagen (%s) – versuche Einzelverbindung",
@@ -849,7 +1006,7 @@ class StreamWorker:
 
         last_exc: Exception | None = None
         for attempt in range(2):
-            if self.stop_event.is_set():
+            if _download_aborted(self):
                 raise PublisherStopped("gestoppt")
             session = None
             resp = None
@@ -868,7 +1025,7 @@ class StreamWorker:
                 last_update = 0.0
                 with open(out_path, "wb") as fh:
                     for chunk in resp.iter_content(CHUNK):
-                        if self.stop_event.is_set():
+                        if _download_aborted(self):
                             raise PublisherStopped("gestoppt")
                         if not chunk:
                             continue
@@ -893,7 +1050,7 @@ class StreamWorker:
                 last_exc = exc
                 with contextlib.suppress(FileNotFoundError):
                     out_path.unlink()
-                if attempt == 0 and not self.stop_event.is_set():
+                if attempt == 0 and not _download_aborted(self):
                     _time.sleep(1.0)
             finally:
                 if resp is not None:
@@ -932,7 +1089,7 @@ class StreamWorker:
             want = end - start + 1
             last_exc: Exception | None = None
             for attempt in range(2):
-                if self.stop_event.is_set():
+                if _download_aborted(self):
                     raise PublisherStopped("gestoppt")
                 if abort.is_set():
                     raise RuntimeError("Download abgebrochen")
@@ -949,7 +1106,7 @@ class StreamWorker:
                     written = 0
                     with open(part_path, "wb") as fh:
                         for c in resp.iter_content(CHUNK):
-                            if self.stop_event.is_set():
+                            if _download_aborted(self):
                                 raise PublisherStopped("gestoppt")
                             if abort.is_set():
                                 raise RuntimeError("Download abgebrochen")
@@ -978,7 +1135,7 @@ class StreamWorker:
                             state["done"] = max(0, state["done"] - written)
                     with contextlib.suppress(FileNotFoundError):
                         part_path.unlink()
-                    if attempt == 0 and not self.stop_event.is_set() and not abort.is_set():
+                    if attempt == 0 and not _download_aborted(self) and not abort.is_set():
                         _time.sleep(0.8)
                 finally:
                     if resp is not None:
@@ -1094,10 +1251,17 @@ class StreamWorker:
                 with contextlib.suppress(ProcessLookupError):
                     proc.kill()
                 raise RuntimeError("yt-dlp Zeitüberschreitung")
+            except asyncio.CancelledError:
+                if proc.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                with contextlib.suppress(BaseException):
+                    await proc.wait()
+                raise
         finally:
             with contextlib.suppress(BaseException):
                 await asyncio.gather(t1, t2)
-        if self.stop_event.is_set():
+        if _download_aborted(self):
             raise PublisherStopped("gestoppt")
         if code != 0:
             msg = tail[-1] if tail else f"Exit-Code {code}"
@@ -1199,17 +1363,30 @@ class StreamWorker:
                 *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
             )
             try:
-                _, err = await asyncio.wait_for(proc.communicate(), timeout=900.0)
-            except asyncio.TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                raise RuntimeError("ffmpeg-Remux Zeitüberschreitung")
-            if proc.returncode != 0 or not seg_path.exists() or seg_path.stat().st_size < 1024:
-                tail = err.decode("utf-8", "replace").strip().splitlines()[-3:]
+                try:
+                    _, err = await asyncio.wait_for(proc.communicate(), timeout=900.0)
+                except asyncio.TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    with contextlib.suppress(FileNotFoundError):
+                        seg_path.unlink()
+                    raise RuntimeError("ffmpeg-Remux Zeitüberschreitung")
+                if proc.returncode != 0 or not seg_path.exists() or seg_path.stat().st_size < 1024:
+                    tail = err.decode("utf-8", "replace").strip().splitlines()[-3:]
+                    with contextlib.suppress(FileNotFoundError):
+                        seg_path.unlink()
+                    raise RuntimeError("ffmpeg-Remux fehlgeschlagen: " + (" | ".join(tail) or "unbekannter Fehler"))
+                tsinfo = await self._ffprobe_json(seg_path)
+            except asyncio.CancelledError:
+                # Seitenwechsel/Stopp während des Remuxens: ffmpeg beenden, Datei aufräumen.
+                if proc.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    with contextlib.suppress(BaseException):
+                        await proc.wait()
                 with contextlib.suppress(FileNotFoundError):
                     seg_path.unlink()
-                raise RuntimeError("ffmpeg-Remux fehlgeschlagen: " + (" | ".join(tail) or "unbekannter Fehler"))
-            tsinfo = await self._ffprobe_json(seg_path)
+                raise
             fmt = tsinfo.get("format") or {}
             try:
                 ts_start = float(fmt.get("start_time") or 0.0)
@@ -1630,14 +1807,15 @@ class PreloadManager:
             return entry
         raise RuntimeError(entry.error or "Vorladen fehlgeschlagen")
 
-    def give_back(self, item: VideoItem) -> None:
+    def give_back(self, item: VideoItem) -> bool:
         entry = self.entries.get(item.uid)
         if entry is None or entry.claimed or entry.state not in ("preparing", "ready"):
-            return
+            return False
         q = self.queues.setdefault(entry.site_id, deque())
         if entry not in q:
             q.appendleft(entry)
         self._wake(entry.site_id)
+        return True
 
     def release(self, item: VideoItem) -> None:
         entry = self.entries.get(item.uid)
@@ -1943,7 +2121,7 @@ class WorkerManager:
             return False
 
     async def skip_to_next_site(self) -> dict[str, Any]:
-        """Mix-Kanal sofort auf die nächste aktivierte Seite umschalten (Neustart des Publishers)."""
+        """Mix-Kanal auf die nächste aktivierte Seite umschalten – ohne den Publisher/Stream zu trennen."""
         async with self._lock:
             sites = self.store.enabled_sites()
             if len(sites) <= 1:
@@ -1959,13 +2137,22 @@ class WorkerManager:
             if current_id not in order:
                 current_id = order[0]
             next_id = order[(order.index(current_id) + 1) % len(order)]
+            next_site = self.store.get_site(next_id) or {}
+            if worker is not None and worker.is_running():
+                # Sanft umschalten: RTSP-Publisher bleibt verbunden, Zuschauer (z. B. VLC) müssen
+                # nicht neu verbinden.
+                worker.request_next_site(next_id)
+                return {
+                    "ok": True, "next_site_id": next_id,
+                    "next_site_name": next_site.get("name", next_id), "seamless": True,
+                }
+            # Mix läuft gerade nicht (z. B. Neustart): wie bisher neu starten.
             await self._stop_locked(worker)
             self._next_mix_start = 0.0
             if self.store.settings.get("mix_enabled", True):
                 self._start_locked(
                     MIX_STREAM, "mix", None, on_demand=mix_on_demand, start_site_id=next_id,
                 )
-            next_site = self.store.get_site(next_id) or {}
             return {"ok": True, "next_site_id": next_id, "next_site_name": next_site.get("name", next_id)}
 
     async def skip_on_demand(self, path: str) -> bool:

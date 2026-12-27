@@ -91,7 +91,7 @@ sort order, and description.
 ## Web UI actions
 
 - **Next site** on the mix channel jumps to the next active site immediately while the mix is
-  running; the stream restarts and clients may need to reconnect.
+  running; the RTSP stream stays connected and clients keep playing without reconnecting.
 - **Restart mix** restarts the mix channel while it is running.
 - **Reload lists** clears list caches and preload pools.
 - Per site: test, reload list, next video (only while that site's stream is running; restarts
