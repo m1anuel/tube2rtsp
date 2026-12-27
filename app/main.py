@@ -37,7 +37,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.12.1"
+APP_VERSION = "1.12.2"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 
@@ -519,7 +519,7 @@ async def api_site_test(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     # Erste auflösbare Video-URL suchen (manche Quellen, z. B. Aggregatoren, verlinken
     # auf Paywall-/Partnerseiten – die werden automatisch übersprungen).
     last_error = ""
-    for it in items[:5]:
+    for it in items[:10]:
         try:
             resolved = await adapters.resolve(site, it, app.state.store.settings)
             result["resolved"] = {
