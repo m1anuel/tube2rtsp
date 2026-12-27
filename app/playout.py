@@ -2314,6 +2314,39 @@ class PreloadManager:
         self._wake(entry.site_id)
 
     # ------------------------------------------------------------------ Status
+    def upcoming_status(self, limit: int | None = None) -> list[dict[str, Any]]:
+        """Vorgeladene/werdende Pool-Videos in Reihenfolge der Mix-Rotation."""
+        slots = self._limit() if limit is None else max(0, min(20, int(limit)))
+        if slots <= 0:
+            return []
+        plan = self._rotation_plan(slots)
+        queues_left = {sid: deque(q) for sid, q in self.queues.items()}
+        out: list[dict[str, Any]] = []
+        for site in plan:
+            sid = site["id"]
+            q = queues_left.get(sid)
+            if not q:
+                continue
+            entry: PreloadEntry | None = None
+            while q:
+                cand = q.popleft()
+                if cand.claimed or cand.state not in ("preparing", "ready"):
+                    continue
+                entry = cand
+                break
+            if entry is None:
+                continue
+            out.append({
+                "title": entry.item.title,
+                "site_id": sid,
+                "site_name": site.get("name", entry.item.site_name),
+                "duration": entry.item.duration,
+                "state": entry.state,
+                "pct": entry.pct,
+                "detail": entry.detail,
+            })
+        return out
+
     def site_status(self, site_id: str) -> dict[str, Any]:
         limit = self._limit()
         q = self.queues.get(site_id) or deque()

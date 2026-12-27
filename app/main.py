@@ -37,7 +37,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.1"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 
@@ -272,6 +272,23 @@ async def build_status() -> dict[str, Any]:
     mix_info = snap.get(MIX_STREAM, {})
     mix_status["readers"] = int(mix_info.get("readers", 0))
     mix_status["live"] = bool(mix_info.get("live", False))
+    # „Danach“: bereits fertige/ferige Warteschlangen-Segmente + vorgeladene Videos aus dem
+    # allgemeinen Vorrat in Rotationsreihenfolge, begrenzt auf die eingestellte Vorladezahl.
+    upcoming: list[dict[str, Any]] = []
+    for p in mix_status.get("pending", []) or []:
+        upcoming.append({
+            "title": p.get("title", ""), "site_id": p.get("site_id", ""),
+            "site_name": p.get("site_name", ""), "duration": p.get("duration", ""),
+            "state": "queued", "pct": None, "detail": "",
+        })
+    upcoming.extend(manager.preloader.upcoming_status())
+    try:
+        preload_total = int(store.settings.get("preload_count", 2) or 0)
+    except Exception:
+        preload_total = 2
+    if preload_total > 0:
+        upcoming = upcoming[:preload_total]
+    mix_status["upcoming"] = upcoming
     sites_out: list[dict[str, Any]] = []
     for site in store.sorted_sites():
         path = site_path(site)

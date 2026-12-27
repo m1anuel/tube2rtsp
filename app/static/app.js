@@ -295,18 +295,24 @@
       cycleEl.innerHTML = `<div class="cycle-chips">${chips}</div><div class="cycle-text">${txt}</div>`;
     }
 
-    // Danach
+    // Danach (Warteschlange + vorgeladene Videos in Rotationsreihenfolge)
     const pendEl = $('#mix-pending');
     const items = [];
-    (mt.pending || []).forEach((p) => {
-      items.push(`<li><span class="p-site">${esc(p.site_name || '')}</span>${esc(p.title || '')}</li>`);
+    const upcoming = Array.isArray(mt.upcoming) ? mt.upcoming : (mt.pending || []);
+    upcoming.forEach((p) => {
+      let state = '';
+      if (p.state === 'preparing') {
+        const pct = (p.pct !== null && p.pct !== undefined) ? ` ${p.pct} %` : ' …';
+        state = ` <span class="p-state">(lädt${pct})</span>`;
+      }
+      items.push(`<li><span class="p-site">${esc(p.site_name || '')}</span>${esc(p.title || '')}${state}</li>`);
     });
-    if (items.length < 3 && mt.prefetch && mt.prefetch.title) {
+    if (!items.length && mt.prefetch && mt.prefetch.title) {
       const pf = mt.prefetch;
       const pct = (pf.pct !== null && pf.pct !== undefined) ? ` (${pf.pct} %)` : '';
       items.push(`<li class="pending-prep">wird vorbereitet${pct}: ${esc(pf.site_name ? pf.site_name + ' – ' : '')}${esc(pf.title)}</li>`);
     }
-    pendEl.innerHTML = items.length ? items.slice(0, 3).join('') : '<li class="muted">–</li>';
+    pendEl.innerHTML = items.length ? items.join('') : '<li class="muted">–</li>';
   }
 
   function tickMixProgress() {

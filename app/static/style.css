@@ -257,9 +257,10 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 }
 .cycle-chip.current { background: rgba(168, 85, 247, 0.2); border-color: rgba(168, 85, 247, 0.45); color: #ede9fe; font-weight: 600; }
 .cycle-text { font-size: 0.8rem; color: var(--muted); }
-.pending { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 0.82rem; }
+.pending { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 0.82rem; max-height: 320px; overflow-y: auto; }
 .pending li { color: var(--text); overflow-wrap: anywhere; }
 .pending li .p-site { color: var(--muted); font-size: 0.75rem; margin-right: 5px; }
+.pending li .p-state { color: var(--muted); font-size: 0.75rem; }
 .pending li.pending-prep { color: var(--muted); font-style: italic; }
 
 .hero-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
