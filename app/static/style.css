@@ -62,8 +62,8 @@ code { font-family: var(--mono); }
   background: rgba(11, 13, 18, 0.78);
   border-bottom: 1px solid var(--border);
 }
-.topbar-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; }
-.brand { display: flex; align-items: center; gap: 13px; }
+.topbar-inner { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; padding: 14px 0; }
+.brand { display: flex; align-items: center; gap: 13px; justify-self: start; min-width: 0; }
 .brand-logo {
   width: 42px; height: 42px; border-radius: 13px;
   display: grid; place-items: center;
@@ -74,8 +74,8 @@ code { font-family: var(--mono); }
 }
 .brand h1 { font-size: 1.2rem; }
 .brand p { color: var(--muted); font-size: 0.82rem; }
-.brand .topbar-next { margin-left: 6px; white-space: nowrap; }
-.topbar-status { display: flex; align-items: center; gap: 10px; }
+.topbar-next { justify-self: center; white-space: nowrap; }
+.topbar-status { display: flex; align-items: center; gap: 10px; justify-self: end; }
 
 main.wrap { padding: 26px 0 40px; display: flex; flex-direction: column; gap: 22px; }
 
