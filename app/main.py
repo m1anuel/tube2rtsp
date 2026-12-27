@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import httpx
 import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import adapters
@@ -38,10 +38,13 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.21.1"
+APP_VERSION = "1.21.2"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
+# iOS/Safari-HLS startet ohne Vorgabe weit hinten in der Live-Playlist (latency ~ playlist window).
+# EXT-X-START (ohne PRECISE) sagt dem nativen Player, nahe am Live-Rand zu starten.
+HLS_START_OFFSET = os.environ.get("HLS_START_OFFSET", "-6").strip()
 
 
 # ============================================================================ Validierung
@@ -368,8 +371,24 @@ async def player() -> FileResponse:
     return FileResponse(STATIC_DIR / "player.html", headers={"Cache-Control": "no-store"})
 
 
+def _add_hls_start_tag(text: str) -> str:
+    """In Medien-Playlists EXT-X-START nahe Live-Rand ergänzen (Master bleibt unverändert)."""
+    if "#EXT-X-STREAM-INF" in text or "#EXTINF" not in text or "#EXT-X-START:" in text:
+        return text
+    try:
+        float(HLS_START_OFFSET)
+    except ValueError:
+        return text
+    lines = text.splitlines()
+    idx = 1
+    if len(lines) > 1 and lines[1].startswith("#EXT-X-VERSION"):
+        idx = 2
+    lines.insert(idx, f"#EXT-X-START:TIME-OFFSET={HLS_START_OFFSET}")
+    return "\n".join(lines) + "\n"
+
+
 @app.api_route("/hls/{path:path}", methods=["GET", "HEAD"])
-async def hls_proxy(path: str, request: Request) -> StreamingResponse:
+async def hls_proxy(path: str, request: Request) -> Response:
     """MediaMTX-HLS (nur lokal) über den WebUI-Port erreichbar machen."""
     url = f"{HLS_UPSTREAM}/{path}"
     if request.url.query:
@@ -394,6 +413,24 @@ async def hls_proxy(path: str, request: Request) -> StreamingResponse:
         if k in upstream.headers:
             out_headers[k] = upstream.headers[k]
 
+    upstream_ct = upstream.headers.get("content-type") or ""
+    is_m3u8 = "mpegurl" in upstream_ct.lower() or path.lower().endswith(".m3u8")
+    if is_m3u8 and request.method == "GET" and upstream.status_code == 200:
+        try:
+            raw = await upstream.aread()
+            text = raw.decode("utf-8", "replace")
+            data = _add_hls_start_tag(text).encode("utf-8")
+        finally:
+            with contextlib.suppress(Exception):
+                await upstream.aclose()
+            with contextlib.suppress(Exception):
+                await client.aclose()
+        out_headers["content-length"] = str(len(data))
+        out_headers.pop("etag", None)
+        out_headers.pop("last-modified", None)
+        out_headers["cache-control"] = "no-store, no-cache, must-revalidate"
+        return Response(content=data, status_code=200, headers=out_headers, media_type=upstream_ct)
+
     async def body():
         try:
             async for chunk in upstream.aiter_raw():
@@ -406,7 +443,7 @@ async def hls_proxy(path: str, request: Request) -> StreamingResponse:
 
     return StreamingResponse(
         body(), status_code=upstream.status_code, headers=out_headers,
-        media_type=upstream.headers.get("content-type"),
+        media_type=upstream_ct or None,
     )
 
 
