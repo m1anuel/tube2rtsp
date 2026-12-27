@@ -37,6 +37,11 @@ starts the container; replace image names, hosts, and volume paths with values f
 environment. Configuration data and optional private adapters are not part of the repository or
 image, so restore them from a backup if you move to a new host.
 
+If the host's DNS resolver is slow or drops queries (this shows up as long waits or DNS timeouts
+when resolving CDN hosts such as xHamster's `xhcdn.com`/`ahcdn.com`), give the container reliable
+DNS servers explicitly, for example `--dns 1.1.1.1 --dns 8.8.8.8`. On Unraid this is also included
+in the supplied template's Extra Parameters (`unraid/my-tube2rtsp.xml`).
+
 ## RTSP usage
 
 Point any RTSP client or recorder at the mix channel or at a per-site channel. Replace `<host>`

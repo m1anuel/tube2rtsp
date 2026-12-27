@@ -15,7 +15,7 @@
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/m1anuel/tube2rtsp/main/unraid/my-tube2rtsp.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/m1anuel/tube2rtsp/main/icon.png</Icon>
-  <ExtraParams>--restart unless-stopped</ExtraParams>
+  <ExtraParams>--restart unless-stopped --dns 1.1.1.1 --dns 8.8.8.8</ExtraParams>
   <PostArgs/>
   <CPUset/>
   <DateInstalled/>
