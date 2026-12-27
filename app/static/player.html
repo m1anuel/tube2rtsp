@@ -17,6 +17,7 @@
       background: #000; color: #fff; overflow: hidden;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       overscroll-behavior: none; touch-action: manipulation;
+      -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
     }
     #player {
       position: fixed; inset: 0; z-index: 1;
@@ -48,7 +49,7 @@
     #site { font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #c4b5fd; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     #title { font-size: .95rem; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     #nextBtn {
-      appearance: none; border: none; cursor: pointer; flex: none;
+      appearance: none; -webkit-appearance: none; border: none; cursor: pointer; flex: none;
       display: inline-flex; align-items: center; gap: 8px;
       min-height: 50px; padding: 12px 18px; border-radius: 999px;
       background: linear-gradient(135deg, #a855f7 0%, #ec4899 100%);
@@ -76,19 +77,21 @@
     }
     #startText { font-size: 1.1rem; font-weight: 700; }
     #startHint { font-size: .82rem; color: #94a3b8; max-width: 340px; line-height: 1.4; }
+    /* Über den nativen iOS-Controls (ca. 90px + Safe Area), damit nichts verdeckt wird */
     #statusMsg {
-      position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom));
+      position: fixed; left: 50%; bottom: calc(102px + env(safe-area-inset-bottom));
       transform: translateX(-50%); z-index: 6;
       background: rgba(0, 0, 0, .72); color: #e2e8f0;
       font-size: .82rem; padding: 9px 14px; border-radius: 999px;
       border: 1px solid rgba(255,255,255,.14); white-space: nowrap;
       opacity: 0; transition: opacity .2s ease; pointer-events: none;
+      -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
     }
     #statusMsg.show { opacity: 1; }
     #soundBtn {
       position: fixed; right: calc(12px + env(safe-area-inset-right));
-      bottom: calc(20px + env(safe-area-inset-bottom)); z-index: 7;
-      appearance: none; border: 1px solid rgba(255,255,255,.28); cursor: pointer;
+      bottom: calc(102px + env(safe-area-inset-bottom)); z-index: 7;
+      appearance: none; -webkit-appearance: none; border: 1px solid rgba(255,255,255,.28); cursor: pointer;
       display: inline-flex; align-items: center; gap: 8px;
       min-height: 48px; padding: 10px 18px; border-radius: 999px;
       background: rgba(0,0,0,.72); color: #fff; font-family: inherit;
@@ -106,7 +109,7 @@
   </style>
 </head>
 <body>
-  <video id="player" autoplay muted playsinline webkit-playsinline controls preload="auto"></video>
+  <video id="player" autoplay muted playsinline webkit-playsinline controls preload="auto" x-webkit-airplay="allow"></video>
 
   <div id="loading" class="hidden" aria-hidden="true"><div class="spinner"></div></div>
 
@@ -124,7 +127,7 @@
   <div id="startOverlay" role="button" tabindex="0">
     <div class="big-play" aria-hidden="true">▶</div>
     <div id="startText">Tippen zum Starten</div>
-    <div id="startHint">Stream wird geladen und im Vollbild geöffnet.</div>
+    <div id="startHint"></div>
   </div>
 
   <button id="soundBtn" type="button" class="hidden">
@@ -139,6 +142,9 @@
     const params = new URLSearchParams(location.search);
     const streamName = params.get('stream') || 'mix';
     const isMix = streamName === 'mix';
+    const isIPhone = /iPhone|iPod/i.test(navigator.userAgent);
+    const standalone = navigator.standalone === true
+      || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
     let lang = 'de';
     try { lang = localStorage.getItem('tube2rtsp_lang') || 'de'; } catch (e) { /* ignore */ }
     if (params.get('lang') === 'en' || params.get('lang') === 'de') lang = params.get('lang');
@@ -147,31 +153,34 @@
         next: 'Nächstes Video',
         start: 'Tippen zum Starten',
         hint: 'Stream wird geladen und im Vollbild geöffnet.',
+        hintIphone: 'Tippen zum Starten. Tipp: Über „Teilen“ → „Zum Home-Bildschirm“ startet der Player ohne Safari-Leisten.',
         switching: 'Wechsle Video …',
         switched: 'Nächstes Video',
         nextFailed: 'Wechsel fehlgeschlagen',
         reconnect: 'Verbinde neu …',
         waiting: 'Warte auf Video …',
         sound: 'Ton an',
-        loadFailed: 'Player konnte nicht geladen werden',
+        unsupported: 'Dieser Player ist für iPhone/Safari gedacht – nutze sonst RTSP.',
       },
       en: {
         next: 'Next video',
         start: 'Tap to start',
         hint: 'Loading stream and opening in fullscreen.',
+        hintIphone: 'Tap to start. Tip: Share → Add to Home Screen opens the player without Safari bars.',
         switching: 'Switching video …',
         switched: 'Next video',
         nextFailed: 'Switch failed',
         reconnect: 'Reconnecting …',
         waiting: 'Waiting for video …',
         sound: 'Sound on',
-        loadFailed: 'Could not load player',
+        unsupported: 'This player is meant for iPhone/Safari – use RTSP otherwise.',
       },
     };
     const t = (k) => (TXT[lang] && TXT[lang][k]) || TXT.de[k];
     document.documentElement.lang = lang;
     document.getElementById('startText').textContent = t('start');
-    document.getElementById('startHint').textContent = t('hint');
+    document.getElementById('startHint').textContent =
+      (isIPhone && !standalone) ? t('hintIphone') : t('hint');
     document.getElementById('nextLabel').textContent = t('next');
     document.getElementById('nextBtn').setAttribute('aria-label', t('next'));
     document.getElementById('soundLabel').textContent = t('sound');
@@ -186,9 +195,7 @@
     const siteEl = document.getElementById('site');
     const statusEl = document.getElementById('statusMsg');
     const hlsUrl = `/hls/${encodeURIComponent(streamName)}/index.m3u8`;
-    const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
 
-    let hls = null;
     let started = false;
     let setupGen = 0;
     let reconnectTimer = null;
@@ -197,7 +204,11 @@
     let waitingTimer = null;
     let lastTime = 0;
     let lastTimeAdvance = Date.now();
-    let hlsLoaderPromise = null;
+
+    if (!video.canPlayType('application/vnd.apple.mpegurl')) {
+      // Für andere Browser gibt es den RTSP-Stream; hier nur ein Hinweis.
+      document.getElementById('startHint').textContent = t('unsupported');
+    }
 
     function showStatus(msg, ms = 1600) {
       statusEl.textContent = msg;
@@ -221,10 +232,6 @@
       setupGen++;
       clearReconnectTimer();
       clearTimeout(waitingTimer);
-      if (hls) {
-        try { hls.destroy(); } catch (e) { /* ignore */ }
-        hls = null;
-      }
     }
 
     function onPlaybackAdvance() {
@@ -263,7 +270,6 @@
         const p = video.play();
         if (!p || !p.catch) return;
         p.catch(() => {
-          // Veralteter Play-Versuch (z. B. durch neues Setup unterbrochen) → ignorieren
           if (!started || myGen !== setupGen) return;
           if (!video.muted) {
             // Ton blockiert (z. B. iOS nach Neuverbindung): stumm starten und Ton-Button zeigen
@@ -290,56 +296,10 @@
       }
     }
 
-    // hls.js wird nur bei Bedarf (Nicht-Safari) nachgeladen – blockiert iOS nicht mehr.
-    function loadHlsJs() {
-      if (window.Hls) return Promise.resolve(window.Hls);
-      if (hlsLoaderPromise) return hlsLoaderPromise;
-      const sources = [
-        'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js',
-        'https://unpkg.com/hls.js@1/dist/hls.min.js',
-      ];
-      hlsLoaderPromise = new Promise((resolve, reject) => {
-        let idx = 0;
-        const next = () => {
-          if (idx >= sources.length) {
-            hlsLoaderPromise = null;
-            reject(new Error('hls.js unavailable'));
-            return;
-          }
-          const src = sources[idx++];
-          const s = document.createElement('script');
-          let done = false;
-          const timer = setTimeout(() => {
-            if (done) return;
-            done = true;
-            s.remove();
-            next();
-          }, 6000);
-          s.src = src;
-          s.async = true;
-          s.onload = () => {
-            if (done) return;
-            done = true;
-            clearTimeout(timer);
-            if (window.Hls) resolve(window.Hls);
-            else { s.remove(); next(); }
-          };
-          s.onerror = () => {
-            if (done) return;
-            done = true;
-            clearTimeout(timer);
-            s.remove();
-            next();
-          };
-          document.head.appendChild(s);
-        };
-        next();
-      });
-      return hlsLoaderPromise;
-    }
-
     function startNativeHls() {
-      video.src = hlsUrl + (hlsUrl.includes('?') ? '&' : '?') + 't=' + Date.now();
+      // Cache-Buster erzwingt eine frische Playlist ab dem aktuellen Live-Rand –
+      // wichtig für iOS, damit nach „Nächstes Video“ nicht noch alter Puffer läuft.
+      video.src = hlsUrl + (hlsUrl.includes('?') ? '&' : '?') + 'v=' + Date.now();
       try { video.load(); } catch (e) { /* ignore */ }
       attemptPlay();
     }
@@ -347,47 +307,9 @@
     function setupPlayer() {
       if (!started) return;
       teardownPlayer();
-      const myGen = setupGen;
       showLoading(true);
       lastTimeAdvance = Date.now();
-      if (nativeHls) {
-        // iOS Safari / macOS Safari: natives MPEG-TS-HLS
-        startNativeHls();
-        return;
-      }
-      loadHlsJs().then((Hls) => {
-        if (!started || myGen !== setupGen) return;
-        if (!Hls.isSupported || !Hls.isSupported()) {
-          startNativeHls();
-          return;
-        }
-        hls = new Hls({
-          lowLatencyMode: false,
-          // Sekunden statt Segmentanzahl: geringe Latenz auch bei langen Keyframe-Segmenten
-          liveSyncDuration: 3,
-          liveMaxLatencyDuration: 12,
-          maxBufferLength: 20,
-          backBufferLength: 30,
-          manifestLoadingMaxRetry: 10,
-          manifestLoadingRetryDelay: 1000,
-          levelLoadingMaxRetry: 10,
-          fragLoadingMaxRetry: 10,
-        });
-        hls.loadSource(hlsUrl);
-        hls.attachMedia(video);
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          if (started && myGen === setupGen) attemptPlay();
-        });
-        hls.on(Hls.Events.ERROR, (_ev, data) => {
-          if (!data || !data.fatal || myGen !== setupGen) return;
-          scheduleReconnect(t('reconnect'));
-        });
-      }).catch(() => {
-        if (!started || myGen !== setupGen) return;
-        showLoading(false);
-        showStatus(t('loadFailed'), 3000);
-        scheduleReconnect();
-      });
+      startNativeHls();
     }
 
     video.addEventListener('error', () => {
@@ -419,13 +341,15 @@
     }, 2000);
 
     function requestFullscreenSafe() {
+      // Auf dem iPhone gibt es kein Element-Fullscreen; die Seite füllt den Viewport
+      // (bzw. ohne Safari-Leisten als Home-Screen-App). iPad/Desktop unterstützen es.
       const el = document.documentElement;
       const rf = el.requestFullscreen || el.webkitRequestFullscreen || el.webkitRequestFullScreen;
       if (!rf) return;
       try {
         const p = rf.call(el);
         if (p && typeof p.catch === 'function') p.catch(() => {});
-      } catch (e) { /* iOS Safari ohne Element-Fullscreen: Seite füllt bereits den Viewport */ }
+      } catch (e) { /* ignore */ }
     }
 
     function unmuteAndFullscreen() {
@@ -459,7 +383,7 @@
     });
     // Erste Berührung irgendwo auf der Seite (z. B. Video/Controls/Next-Button)
     // schaltet sofort den Ton ein und fordert Vollbild an. Der Ton-Button selbst wird
-    // über seinen click-Handler behandelt (zuverlässige User-Gesture für Fullscreen).
+    // über seinen click-Handler behandelt.
     document.addEventListener('pointerdown', (e) => {
       if (e.target && e.target.closest && e.target.closest('#soundBtn')) return;
       if (started && video.muted) unmuteAndFullscreen();
@@ -546,12 +470,7 @@
         const url = isMix ? '/api/mix/next-video' : `/api/streams/${encodeURIComponent(streamName)}/skip`;
         const res = await fetch(url, { method: 'POST' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
-        if (!isMix) {
-          // Seitenkanal wird neu gestartet: nach kurzer Zeit frisch verbinden
-          setTimeout(() => { if (started) setupPlayer(); }, 600);
-        }
-        // Warten, bis der neue Titel/Startzeitpunkt im Status sichtbar ist –
-        // verhindert Doppel-Skip bei schnellem Mehrfachtippen und aktualisiert die Anzeige sofort.
+        // Warten, bis der neue Titel/Startzeitpunkt im Status sichtbar ist.
         const deadline = Date.now() + 8000;
         while (Date.now() < deadline) {
           await sleep(250);
@@ -565,7 +484,14 @@
             }
           } catch (err) { /* ignore */ }
         }
-        showStatus(t(changed ? 'switched' : 'nextFailed'), changed ? 1200 : 2400);
+        if (changed) {
+          // iOS-natives HLS hält oft noch 10–20 s alten Puffer. Neu verbinden, damit
+          // das nächste Video sofort am Live-Rand startet.
+          setupPlayer();
+          showStatus(t('switched'), 1200);
+        } else {
+          showStatus(t('nextFailed'), 2400);
+        }
       } catch (err) {
         showStatus(t('nextFailed'), 2400);
       } finally {
@@ -578,6 +504,9 @@
     setInterval(refreshMeta, 2000);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) refreshMeta();
+    });
+    window.addEventListener('orientationchange', () => {
+      setTimeout(() => window.scrollTo(0, 0), 200);
     });
     refreshMeta();
     autoStart();
