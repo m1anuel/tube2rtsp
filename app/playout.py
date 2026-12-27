@@ -74,6 +74,10 @@ class SegmentSwitchAborted(Exception):
     """Aktuelles Segment wird wegen eines Seitenwechsels vorzeitig beendet (Publisher bleibt an)."""
 
 
+class VideoTooShort(Exception):
+    """Video ist kürzer als die eingestellte Mindestdauer und wird übersprungen."""
+
+
 def _download_aborted(obj: Any) -> bool:
     """Download-Abbruch prüfen (Worker-Stopp oder laufender Seitenwechsel)."""
     if obj.stop_event.is_set():
@@ -1062,6 +1066,14 @@ class StreamWorker:
                 raise
             except Exception as exc:
                 msg = str(exc) or exc.__class__.__name__
+                if isinstance(exc, VideoTooShort):
+                    log.info("[%s] Video zu kurz übersprungen (%s – %s): %s",
+                             self.name, item.site_name, item.title[:70], msg)
+                    self.scheduler.mark_filtered(item, msg)
+                    self.held.discard(item.uid)
+                    self._pick_snapshots.pop(item.uid, None)
+                    self._set_prefetch(None)
+                    continue
                 log.warning(
                     "[%s] Video übersprungen (%s – %s): %s",
                     self.name, item.site_name, item.title[:70], msg,
@@ -1737,6 +1749,11 @@ class StreamWorker:
             src_duration = float((probe.get("format") or {}).get("duration") or vstream.get("duration") or 0.0)
         except Exception:
             src_duration = 0.0
+        min_seconds = self.scheduler.min_video_seconds()
+        if min_seconds > 0 and 0 < src_duration < min_seconds - 0.5:
+            raise VideoTooShort(
+                f"zu kurz ({int(round(src_duration))} s < Mindestdauer {int(round(min_seconds))} s)"
+            )
         copy_video = vcodec in ("h264", "hevc")
         reencoded = False
         if not copy_video:
@@ -2183,6 +2200,15 @@ class PreloadManager:
             vcodec = str(v.get("codec_name") or "").lower()
             if vcodec not in ("h264", "hevc") and not self.store.settings.get("reencode_fallback", True):
                 raise RuntimeError(f"Nicht unterstützter Video-Codec: {vcodec or 'unbekannt'}")
+            try:
+                actual_dur = float((probe.get("format") or {}).get("duration") or v.get("duration") or 0.0)
+            except Exception:
+                actual_dur = 0.0
+            min_seconds = self.scheduler.min_video_seconds()
+            if min_seconds > 0 and 0 < actual_dur < min_seconds - 0.5:
+                raise VideoTooShort(
+                    f"zu kurz ({int(round(actual_dur))} s < Mindestdauer {int(round(min_seconds))} s)"
+                )
             entry.resolved = resolved
             entry.media_path = str(media_path)
             entry.size = media_path.stat().st_size
@@ -2198,6 +2224,14 @@ class PreloadManager:
             entry.error = "abgebrochen"
             self._cleanup_entry(entry, remove_from_dict=True, release=True)
             raise
+        except VideoTooShort as exc:
+            msg = str(exc)
+            entry.state = "failed"
+            entry.error = msg
+            entry.detail = msg
+            self.scheduler.mark_filtered(item, msg)
+            self._cleanup_entry(entry, remove_from_dict=True, release=False)
+            log.info("[preload:%s] Übersprungen (zu kurz): %s – %s", slug, item.title[:60], msg)
         except Exception as exc:
             msg = str(exc) or exc.__class__.__name__
             entry.state = "failed"

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
@@ -20,10 +21,50 @@ MAX_PAGES_PER_PICK = 8          # so viele Listenseiten pro Auswahl maximal scan
 MAX_PAGE_NUMBER = 2000          # Schutz vor Endlosschleifen bei riesigen Listen
 
 
+def parse_duration_seconds(raw: Any) -> float | None:
+    """Dauerangaben der Adapter (z. B. "12:34", "1:02:03", "15 min", "90 sec") in Sekunden."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw) if raw > 0 else None
+    s = str(raw).strip().lower()
+    if not s:
+        return None
+    s = s.replace(",", ".")
+    if ":" in s:
+        parts = re.findall(r"\d+(?:\.\d+)?", s)
+        if len(parts) >= 2:
+            nums = [float(p) for p in parts]
+            if len(nums) >= 3:
+                return nums[0] * 3600 + nums[1] * 60 + nums[2]
+            return nums[0] * 60 + nums[1]
+    total = 0.0
+    found = False
+    unit_re = r"(std|stunden|stunde|sekunden|sekunde|minuten|minute|min|sec|sek|st|h|m|s)"
+    for m in re.finditer(r"(\d+(?:\.\d+)?)\s*" + unit_re + r"\b", s):
+        val = float(m.group(1))
+        unit = m.group(2)
+        found = True
+        if unit in ("h", "std", "stunde", "stunden"):
+            total += val * 3600
+        elif unit in ("m", "min", "minute", "minuten"):
+            total += val * 60
+        else:
+            total += val
+    if found:
+        return total if total > 0 else None
+    m = re.search(r"\d+(?:\.\d+)?", s)
+    if m:
+        val = float(m.group(0))
+        return val if val > 0 else None
+    return None
+
+
 @dataclass
 class SiteRuntime:
     history: "OrderedDict[str, float]" = field(default_factory=OrderedDict)  # id -> Zeitpunkt (älteste zuerst)
     failed: dict[str, tuple[int, float]] = field(default_factory=dict)       # id -> (Anzahl, Zeitpunkt)
+    filtered: set[str] = field(default_factory=set)                          # zu kurz / gefiltert (nicht im Verlauf)
     upcoming: deque[VideoItem] = field(default_factory=deque)
     upcoming_ids: set[str] = field(default_factory=set)
     next_page: int = 1
@@ -108,6 +149,7 @@ class PlaylistManager:
             rt.next_page = 1
             rt.last_refresh = 0.0
             rt.failed.clear()
+            rt.filtered.clear()
             if clear_history:
                 rt.history.clear()
         self._save_history()
@@ -118,6 +160,33 @@ class PlaylistManager:
 
     def release(self, uid: str) -> None:
         self.in_use.discard(uid)
+
+    def min_video_seconds(self) -> float:
+        try:
+            return max(0.0, float(self.store.settings.get("min_video_minutes", 0) or 0) * 60.0)
+        except Exception:
+            return 0.0
+
+    def _too_short(self, rt: SiteRuntime, item: VideoItem) -> bool:
+        if item.id in rt.filtered:
+            return True
+        minimum = self.min_video_seconds()
+        if minimum <= 0:
+            return False
+        dur = parse_duration_seconds(item.duration)
+        return dur is not None and dur < minimum - 0.5
+
+    def mark_filtered(self, item: VideoItem, reason: str = "") -> None:
+        """Video wegen zu geringer Dauer aus der Auswahl nehmen (nicht als Fehler/Verlauf)."""
+        rt = self.runtime(item.site_id)
+        rt.filtered.add(item.id)
+        self.in_use.discard(item.uid)
+        if reason:
+            log.debug("%s: Video gefiltert (%s): %s", item.site_name, item.title[:60], reason)
+
+    def clear_filtered(self) -> None:
+        for rt in self.runtimes.values():
+            rt.filtered.clear()
 
     def unpick(self, uid: str) -> None:
         """Nie gespieltes, nur vorausgewähltes Video wieder freigeben (nicht im Verlauf behalten)."""
@@ -208,6 +277,8 @@ class PlaylistManager:
                         continue
                     if self._is_failed(rt, it.id):
                         continue
+                    if self._too_short(rt, it):
+                        continue
                     if it.uid in self.in_use:
                         fallback.append(it)
                         continue
@@ -258,6 +329,8 @@ class PlaylistManager:
             # 3) Nichts Neues gefunden → wiederholen (älteste/bereits gespielte Kandidaten freigeben)
             for it in fallback:
                 if self._is_failed(rt, it.id):
+                    continue
+                if self._too_short(rt, it):
                     continue
                 if it.uid in self.in_use:
                     continue

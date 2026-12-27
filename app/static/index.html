@@ -128,6 +128,11 @@
           <small>So viele bereits gespielte Videos werden pro Seite nicht wiederholt.</small>
         </label>
         <label class="field">
+          <span>Mindestdauer der Videos (Minuten)</span>
+          <input id="set-min-duration" name="min_video_minutes" type="number" min="0" max="600" step="1">
+          <small>Videos, die kürzer sind, werden bei der Auswahl übersprungen (0 = keine Mindestdauer).</small>
+        </label>
+        <label class="field">
           <span>Videos vorladen (gesamt)</span>
           <input id="set-preload-count" name="preload_count" type="number" min="0" max="20" step="1">
           <small>So viele kommende Videos werden entlang der Mix-Rotation im Hintergrund geladen und getestet – auch für die nächste Seite rechtzeitig vor dem Seitenwechsel (0 = aus).</small>

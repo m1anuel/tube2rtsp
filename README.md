@@ -82,6 +82,7 @@ sort order, and description.
 | Video quality | Preferred or maximum quality |
 | List refresh interval | Restart selection from the top of the chosen sort order |
 | History size | Recently played videos per site to skip |
+| Minimum video duration | Skip videos shorter than this many minutes (0 disables the filter) |
 | Preload count | Total upcoming videos preloaded along the mix rotation (includes the next site ahead of a site switch); zero disables preloading |
 | Mix channel enabled | Make the mix channel available (runs continuously live) |
 | On-demand grace period (site channels) | Seconds a per-site channel keeps running without viewers before it stops (5–3600, default 120) |

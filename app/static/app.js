@@ -577,6 +577,7 @@
     sel.innerHTML = qualities.map((q) => `<option value="${esc(q.value)}" ${q.value === settings.video_quality ? 'selected' : ''}>${esc(q.label)}</option>`).join('');
     $('#set-refresh').value = settings.refresh_interval ?? 600;
     $('#set-history').value = settings.history_size ?? 150;
+    $('#set-min-duration').value = settings.min_video_minutes ?? 0;
     $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-ondemand-close').value = settings.ondemand_close_after ?? 120;
     $('#set-mix').checked = settings.mix_enabled !== false;
@@ -591,6 +592,7 @@
       video_quality: $('#set-quality').value,
       refresh_interval: parseInt($('#set-refresh').value, 10) || 600,
       history_size: parseInt($('#set-history').value, 10) || 0,
+      min_video_minutes: Math.max(0, Math.min(600, parseInt($('#set-min-duration').value, 10) || 0)),
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       ondemand_close_after: Math.max(5, Math.min(3600, parseInt($('#set-ondemand-close').value, 10) || 120)),
       mix_enabled: $('#set-mix').checked,

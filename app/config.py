@@ -23,6 +23,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "video_quality": "best",      # best | 1080 | 720 | 480
     "refresh_interval": 600,      # Sekunden, bis die Popular-Liste neu geladen wird
     "history_size": 150,          # so viele zuletzt gespielte Videos pro Seite überspringen
+    "min_video_minutes": 0,       # Mindestdauer der verwendeten Videos in Minuten (0 = aus)
     "reencode_fallback": True,    # unbekannte Codecs notfalls zu H.264 wandeln
     "mix_enabled": True,          # Mix-Kanal aktiv (läuft dauerhaft live)
     "ondemand_close_after": 120,  # Sekunden, die On-Demand-Seitenkanäle ohne Zuschauer weiterlaufen
@@ -53,6 +54,7 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         out["video_quality"] = raw["video_quality"]
     out["refresh_interval"] = clamp_int(raw.get("refresh_interval", 600), 30, 86400, 600)
     out["history_size"] = clamp_int(raw.get("history_size", 150), 0, 5000, 150)
+    out["min_video_minutes"] = clamp_int(raw.get("min_video_minutes", 0), 0, 600, 0)
     if "reencode_fallback" in raw:
         out["reencode_fallback"] = bool(raw["reencode_fallback"])
     if "mix_enabled" in raw:

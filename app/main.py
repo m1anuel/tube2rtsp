@@ -37,7 +37,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.9.4"
+APP_VERSION = "1.10.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 
@@ -543,6 +543,10 @@ async def api_settings_put(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if int(old.get("ondemand_close_after", 120)) != int(new.get("ondemand_close_after", 120)):
         # MediaMTX-Seitenpfade sofort mit dem neuen On-Demand-Nachlauf aktualisieren.
         await app.state.manager.sync_paths()
+    if int(old.get("min_video_minutes", 0)) != int(new.get("min_video_minutes", 0)):
+        # Mindestdauer geändert: gefilterte Videos neu bewerten und Vorrat neu aufbauen.
+        app.state.scheduler.clear_filtered()
+        app.state.manager.preloader.reset_all()
     app.state.manager.kick()
     return {"ok": True, "settings": _public_settings(store)}
 
