@@ -254,10 +254,11 @@ rtmp: no
 hls: yes
 hlsAddress: 127.0.0.1:8888
 hlsAllowOrigin: '*'
-# Standard-FMP4-HLS (keine Low-Latency-Parts): kompatibel mit iOS Safari über HTTP/1.1-Proxy
-hlsVariant: fmp4
+# Klassisches MPEG-TS-HLS (keine Low-Latency-Parts, kein separates Audio-FMP4):
+# maximal kompatibel mit iOS Safari über HTTP/1.1-Proxy
+hlsVariant: mpegts
 hlsSegmentCount: 5
-hlsSegmentDuration: 1s
+hlsSegmentDuration: 2s
 hlsSegmentMaxSize: 50MB
 webrtc: no
 srt: no
