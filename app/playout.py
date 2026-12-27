@@ -389,8 +389,6 @@ hlsVariant: mpegts
 hlsSegmentCount: 5
 hlsSegmentDuration: 2s
 hlsSegmentMaxSize: 50MB
-# HLS-Muxer nach 1 s ohne Leser schließen: neuer iPhone-Player startet dann frisch am Live-Rand
-hlsMuxerCloseAfter: 1s
 webrtc: no
 srt: no
 moq: no

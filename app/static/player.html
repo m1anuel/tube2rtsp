@@ -488,13 +488,8 @@
           } catch (err) { /* ignore */ }
         }
         if (changed) {
-          // iOS-natives HLS hält oft noch 10–20 s alten Puffer. Verbindung trennen,
-          // dem MediaMTX-HLS-Muxer kurz Zeit zum Schließen geben (hlsMuxerCloseAfter)
-          // und dann frisch am Live-Rand des neuen Videos verbinden.
-          teardownPlayer();
-          showLoading(true);
-          await sleep(1300);
-          if (started) setupPlayer();
+          // iOS-natives HLS hält oft noch alten Puffer: nach dem Wechsel neu verbinden.
+          setupPlayer();
           showStatus(t('switched'), 1200);
         } else {
           showStatus(t('nextFailed'), 2400);
