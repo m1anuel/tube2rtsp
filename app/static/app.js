@@ -678,9 +678,7 @@
     } catch (e) {
       if (!S.offline) {
         S.offline = true;
-        const pill = $('#mtx-pill');
-        pill.className = 'pill pill-red';
-        pill.innerHTML = `<span class="dot"></span>${esc(t('conn_lost'))}`;
+        toast(t('conn_lost'), true);
       }
     } finally {
       S.busy = false;
@@ -690,14 +688,6 @@
   function renderTopbar() {
     const st = S.status;
     if (!st) return;
-    const pill = $('#mtx-pill');
-    if (st.mediamtx && st.mediamtx.running) {
-      pill.className = 'pill pill-green';
-      pill.innerHTML = '<span class="dot"></span>MediaMTX online';
-    } else {
-      pill.className = 'pill pill-red';
-      pill.innerHTML = '<span class="dot"></span>MediaMTX offline';
-    }
     const ver = $('#app-version');
     if (ver) ver.textContent = st.version ? 'v' + st.version : '';
   }
