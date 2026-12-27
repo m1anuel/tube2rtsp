@@ -37,7 +37,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.11.1"
+APP_VERSION = "1.12.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 
@@ -572,6 +572,15 @@ async def api_mix_next_video() -> dict[str, Any]:
     res = await app.state.manager.skip_to_next_video()
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("detail") or "Nächstes Video nicht möglich")
+    return res
+
+
+@app.post("/api/mix/site")
+async def api_mix_site(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    site_id = str(body.get("site_id") or "")
+    res = await app.state.manager.switch_to_site(site_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("detail") or "Seitenwechsel nicht möglich")
     return res
 
 

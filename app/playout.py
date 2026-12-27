@@ -399,7 +399,21 @@ class StreamWorker:
             self._drop_snaps = []
         self.mix_site_id = site_id
         self.mix_videos_on_site = 0
+        try:
+            sites_all = self.store.enabled_sites()
+            by_id = {s["id"]: s for s in sites_all}
+            site_obj = by_id.get(site_id)
+            if site_obj is not None:
+                self._update_cycle(
+                    by_id, [s["id"] for s in sites_all], site_obj,
+                    max(1, int(site_obj.get("count_before_switch") or 3)),
+                )
+        except Exception:
+            pass
         self.skip_event.set()
+        # Vorrat sofort auf die neue Seite umplanen (deren Videos vorladen).
+        if self.manager is not None:
+            self.manager.preloader.kick()
         site = self.store.get_site(site_id) or {}
         log.info("[%s] Seitenwechsel angefordert: %s", self.name, site.get("name", site_id))
 
@@ -872,6 +886,8 @@ class StreamWorker:
         self.skip_event.clear()
         self._switch_ack.clear()
         self._switching = False
+        if self.manager is not None:
+            self.manager.preloader.kick()
         name = (self.store.get_site(target) or {}).get("name", target) if target else ""
         log.info("[%s] Seitenwechsel ohne Stream-Neustart: %s", self.name, name)
 
@@ -2681,6 +2697,24 @@ class WorkerManager:
                 return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
             worker.request_next_video()
             return {"ok": True, "seamless": True}
+
+    async def switch_to_site(self, site_id: str) -> dict[str, Any]:
+        """Mix-Kanal sanft auf eine bestimmte aktivierte Seite umschalten (Stream bleibt verbunden)."""
+        async with self._lock:
+            site = self.store.get_site(site_id)
+            if not site or not site.get("enabled", True):
+                return {"ok": False, "detail": "Seite nicht gefunden oder deaktiviert."}
+            worker = self.workers.get(MIX_STREAM)
+            if worker is None or not worker.is_running():
+                return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
+            current_id = worker.mix_site_id or (worker.state.get("cycle") or {}).get("current_site_id")
+            if current_id == site_id:
+                return {"ok": True, "unchanged": True, "site_id": site_id, "site_name": site.get("name", site_id)}
+            worker.request_next_site(site_id)
+            return {
+                "ok": True, "seamless": True, "site_id": site_id,
+                "site_name": site.get("name", site_id),
+            }
 
     async def set_mix_repeat(self, enabled: bool) -> dict[str, Any]:
         """Aktuelles Mix-Video wiederholen (Loop) ein-/ausschalten."""

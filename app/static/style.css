@@ -285,11 +285,14 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 .cycle { margin-top: 8px; display: flex; flex-direction: column; gap: 7px; }
 .cycle-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .cycle-chip {
+  appearance: none; cursor: pointer; font-family: inherit;
   font-size: 0.76rem; padding: 3px 9px; border-radius: 999px;
   background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border); color: var(--muted);
   white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
-.cycle-chip.current { background: rgba(168, 85, 247, 0.2); border-color: rgba(168, 85, 247, 0.45); color: #ede9fe; font-weight: 600; }
+.cycle-chip:hover { background: rgba(168, 85, 247, 0.14); border-color: rgba(168, 85, 247, 0.45); color: #ede9fe; }
+.cycle-chip.current { background: rgba(168, 85, 247, 0.2); border-color: rgba(168, 85, 247, 0.45); color: #ede9fe; font-weight: 600; cursor: default; }
 .cycle-text { font-size: 0.8rem; color: var(--muted); }
 .pending { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 0.82rem; max-height: 320px; overflow-y: auto; }
 .pending li { color: var(--text); overflow-wrap: anywhere; }
