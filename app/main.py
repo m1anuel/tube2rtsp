@@ -37,7 +37,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.12.0"
+APP_VERSION = "1.12.1"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 
@@ -516,15 +516,23 @@ async def api_site_test(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         result["error"] = ("Keine Videos gefunden – Selektoren/Listen-URL prüfen."
                            if site["adapter"] == "html" else "Keine Videos auf der Liste gefunden.")
         return result
-    try:
-        resolved = await adapters.resolve(site, items[0], app.state.store.settings)
-        result["resolved"] = {
-            "mode": resolved.mode, "url": resolved.url, "label": resolved.label,
-            "format": resolved.format, "impersonate": resolved.impersonate,
-        }
-        result["ok"] = True
-    except Exception as exc:
-        result["resolve_error"] = str(exc) or exc.__class__.__name__
+    # Erste auflösbare Video-URL suchen (manche Quellen, z. B. Aggregatoren, verlinken
+    # auf Paywall-/Partnerseiten – die werden automatisch übersprungen).
+    last_error = ""
+    for it in items[:5]:
+        try:
+            resolved = await adapters.resolve(site, it, app.state.store.settings)
+            result["resolved"] = {
+                "mode": resolved.mode, "url": resolved.url, "label": resolved.label,
+                "format": resolved.format, "impersonate": resolved.impersonate,
+            }
+            result["resolved_item"] = it.to_dict()
+            result["ok"] = True
+            break
+        except Exception as exc:
+            last_error = str(exc) or exc.__class__.__name__
+    if not result["ok"]:
+        result["resolve_error"] = last_error
     return result
 
 
