@@ -80,7 +80,7 @@
     <section class="section-head">
       <div>
         <h2>Seiten</h2>
-        <p class="sub">Reihenfolge = Rotation im Mix. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream.</p>
+        <p class="sub">Reihenfolge = Rotation im Mix. Jede aktive Seite bekommt zusätzlich einen eigenen dauerhaft laufenden Live-Stream.</p>
       </div>
       <button id="btn-add-site" class="btn btn-primary" type="button">+ Seite hinzufügen</button>
     </section>
@@ -117,14 +117,8 @@
           <input id="set-preload-count" name="preload_per_site" type="number" min="0" max="6" step="1">
           <small>Nächste Videos im Hintergrund laden und testen, damit sie beim Abspielen sofort bereit sind (0 = aus).</small>
         </label>
-        <label class="field">
-          <span>On-Demand: Nachlauf ohne Zuschauer (Sekunden)</span>
-          <input id="set-ondemand-close" name="ondemand_close_after" type="number" min="5" max="3600" step="5">
-          <small>So lange laufen On-Demand-Streams (Mix und Seitenkanäle) nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen.</small>
-        </label>
         <div class="field checks">
-          <label class="check"><input id="set-mix" name="mix_enabled" type="checkbox"> <span>Mix-Kanal aktiv</span></label>
-          <label class="check"><input id="set-mix-ondemand" name="mix_on_demand" type="checkbox"> <span>Mix-Kanal nur bei Bedarf (On-Demand) – startet bei RTSP-Zugriff, stoppt ohne Zuschauer</span></label>
+          <label class="check"><input id="set-mix" name="mix_enabled" type="checkbox"> <span>Mix-Kanal aktiv (läuft dauerhaft live)</span></label>
           <label class="check"><input id="set-preload" name="preload_enabled" type="checkbox"> <span>Vorladen aktiv (Vorrat im Hintergrund aufbauen)</span></label>
           <label class="check"><input id="set-reencode" name="reencode_fallback" type="checkbox"> <span>Unbekannte Video-Codecs notfalls zu H.264 wandeln</span></label>
           <small>Der RTSP-Port (<span id="set-port">8554</span>) wird im Container/Template festgelegt.</small>

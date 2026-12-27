@@ -1,17 +1,16 @@
 # RTSP Video Channel
 
-Turns videos from web pages into a continuous RTSP channel for a home network. A mix channel
-rotates through configured sites, and each site can also expose its own on-demand RTSP channel.
+Turns videos from web pages into continuous live RTSP channels for a home network. A mix channel
+rotates through configured sites, and each active site also runs its own live RTSP channel.
 A web UI manages sites, sort orders, playback settings, background preloading, and logs.
 
 ## Features
 
 - **Mix channel** at `rtsp://<host>:<rtsp-port>/mix`: plays active sites in order and switches to
-  the next site after a configurable number of videos. With the on-demand switch enabled (default)
-  it starts when a client connects and keeps streaming for a configurable time without readers
-  (default 120 seconds) before it stops; disable the switch to keep it running continuously.
-- **Per-site channels** at `rtsp://<host>:<rtsp-port>/site-<slug>`: start when a client connects
-  and stop automatically when nobody is watching.
+  the next site after a configurable number of videos. It runs continuously live, independent of
+  connected viewers.
+- **Per-site channels** at `rtsp://<host>:<rtsp-port>/site-<slug>`: every enabled site runs its
+  own continuous live stream, independent of connected viewers.
 - **Web UI** at `http://<host>:<web-port>/`: add, edit, remove, reorder, enable, and test sites;
   choose sort orders and videos per site; view live status and logs.
 - **Background preload and pre-testing**: upcoming videos are resolved, downloaded, and
@@ -41,7 +40,7 @@ and `<rtsp-port>` with your deployment values. The mix channel runs continuously
 
 Video is passed through without re-encoding where possible; unsupported codecs can optionally
 be converted to H.264. Resolution may change between videos; audio is normalized to stereo AAC
-and adjusted to a consistent loudness (target −16 LUFS, peak-limited) so quiet videos stay
+and adjusted to a consistent loudness (target −14 LUFS, peak-limited) so quiet videos stay
 audible. The stream stays connected across videos.
 
 ## Sites and adapters
@@ -82,9 +81,7 @@ sort order, and description.
 | List refresh interval | Restart selection from the top of the chosen sort order |
 | History size | Recently played videos per site to skip |
 | Preload pool size | Ready videos per site; zero disables the pool |
-| Mix channel enabled | Make the mix channel available |
-| Mix channel on demand | Start the mix channel only on RTSP access and stop it when idle; disable for an always-on mix |
-| On-demand grace period | Seconds on-demand streams keep running without readers before they stop (5–3600, default 120) |
+| Mix channel enabled | Make the mix channel available (runs continuously live) |
 | Preload enabled | Preload and pre-test upcoming videos |
 | Codec fallback to H.264 | Convert unsupported video codecs |
 | RTSP port | Display only; set through the deployment environment |
@@ -97,8 +94,7 @@ sort order, and description.
   running; the RTSP stream stays connected and clients keep playing without reconnecting.
 - **Restart mix** restarts the mix channel while it is running.
 - **Reload lists** clears list caches and preload pools.
-- Per site: test, reload list, next video (only while that site's stream is running; restarts
-  the stream), stop stream, edit, delete.
+- Per site: test, reload list, next video (restarts that site's stream), edit, delete.
 
 ## Architecture
 

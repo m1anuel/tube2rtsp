@@ -1,7 +1,7 @@
 FROM python:3.12-slim-bookworm
 
 LABEL org.opencontainers.image.title="tube2rtsp" \
-      org.opencontainers.image.description="Spielt Videos von Videowebseiten als RTSP-Stream ab (Mix- und On-Demand-Kanäle, WebUI, Vorladen)" \
+      org.opencontainers.image.description="Spielt Videos von Videowebseiten als dauerhaft laufende Live-RTSP-Streams ab (Mix- und Seitenkanäle, WebUI, Vorladen, Lautheitsanpassung)" \
       org.opencontainers.image.source="https://github.com/m1anuel/tube2rtsp" \
       org.opencontainers.image.url="https://github.com/m1anuel/tube2rtsp"
 
@@ -32,7 +32,6 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
-COPY scripts ./scripts
 
 RUN mkdir -p /config/cache
 

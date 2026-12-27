@@ -165,7 +165,6 @@
     if (status === 'playing') { pcls = 'pill-green'; ptext = 'läuft'; }
     else if (status === 'starting') { pcls = 'pill-amber'; ptext = 'startet …'; }
     else if (status === 'error') { pcls = 'pill-red'; ptext = 'Fehler'; }
-    else if (status === 'idle') { pcls = 'pill-muted'; ptext = 'On-Demand · bereit'; }
     else if (status === 'disabled' || enabled === false) { pcls = 'pill-muted'; ptext = 'deaktiviert'; }
     if (status === 'playing' && mt.live === false) { pcls = 'pill-amber'; ptext = 'wartet auf Publisher'; }
     pill.className = 'pill ' + pcls;
@@ -179,7 +178,7 @@
     if (nextVideoBtn) {
       nextVideoBtn.disabled = !(enabled !== false && mixRunning);
       nextVideoBtn.title = !mixRunning
-        ? 'Mix-Kanal läuft gerade nicht (On-Demand)'
+        ? 'Mix-Kanal läuft gerade nicht'
         : 'Aktuelles Video überspringen – nächstes Video der Rotation (Stream bleibt verbunden)';
     }
     const nextBtn = $('#btn-mix-next-site');
@@ -188,14 +187,13 @@
       nextBtn.disabled = !(enabled !== false && enabledCount > 1 && mixRunning);
       nextBtn.title = enabledCount < 2
         ? 'Mindestens zwei aktivierte Seiten nötig'
-        : (!mixRunning ? 'Mix-Kanal läuft gerade nicht (On-Demand)'
+        : (!mixRunning ? 'Mix-Kanal läuft gerade nicht'
           : 'Sofort zur nächsten aktivierten Seite springen (Stream bleibt verbunden)');
     }
     const restartBtn = $('#btn-mix-restart');
     if (restartBtn) {
-      const idleOnDemand = status === 'idle';
-      restartBtn.disabled = idleOnDemand;
-      restartBtn.title = idleOnDemand ? 'Im On-Demand-Modus startet der Mix automatisch bei RTSP-Zugriff' : '';
+      restartBtn.disabled = enabled === false;
+      restartBtn.title = '';
     }
 
     const titleEl = $('#mix-title');
@@ -244,7 +242,6 @@
       const pf = mt.prefetch;
       badgeEl.classList.add('hidden');
       metaEl.textContent = '';
-      let idleMode = false;
       if (status === 'error') {
         titleEl.textContent = 'Stream-Fehler';
         detailEl.textContent = mt.last_error || mt.detail || 'Unbekannter Fehler';
@@ -253,12 +250,6 @@
         titleEl.textContent = 'Mix-Kanal ist deaktiviert';
         detailEl.textContent = 'In den Einstellungen „Mix-Kanal aktiv“ einschalten.';
         detailEl.classList.remove('error');
-      } else if (status === 'idle') {
-        const closeAfter = (S.status && S.status.settings && S.status.settings.ondemand_close_after) || 120;
-        titleEl.textContent = 'Mix-Kanal ist im On-Demand-Modus';
-        detailEl.textContent = `Startet automatisch, sobald ein RTSP-Client auf die Mix-URL verbindet, und stoppt nach ca. ${closeAfter} s ohne Zuschauer.`;
-        detailEl.classList.remove('error');
-        idleMode = true;
       } else if (status === 'stopped') {
         titleEl.textContent = 'Mix-Kanal ist gestoppt';
         detailEl.textContent = 'Wird automatisch neu gestartet …';
@@ -268,14 +259,8 @@
         detailEl.textContent = prefetchText(pf) || mt.detail || '';
         detailEl.classList.remove('error');
       }
-      if (idleMode) {
-        titleEl.classList.remove('loading');
-        bar.classList.remove('active');
-        bar.style.width = '0%';
-      } else {
-        titleEl.classList.add('loading');
-        bar.classList.add('active');
-      }
+      titleEl.classList.add('loading');
+      bar.classList.add('active');
       posEl.textContent = '0:00';
       durEl.textContent = '0:00';
     }
@@ -286,11 +271,7 @@
     if (!st.sites || st.sites.length === 0) {
       cycleEl.innerHTML = '<div class="cycle-text">Keine Seiten angelegt.</div>';
     } else if (!cyc || !cyc.sites || !cyc.sites.length) {
-      if (status === 'idle') {
-        cycleEl.innerHTML = '<div class="cycle-text">Wird beim Start des Mix-Kanals aufgebaut.</div>';
-      } else {
-        cycleEl.innerHTML = '<div class="cycle-text">Keine aktive Seite – im Mix werden nur aktivierte Seiten verwendet.</div>';
-      }
+      cycleEl.innerHTML = '<div class="cycle-text">Keine aktive Seite – im Mix werden nur aktivierte Seiten verwendet.</div>';
     } else {
       const chips = cyc.sites.map((s) => `<span class="cycle-chip ${s.id === cyc.current_site_id ? 'current' : ''}" title="${esc(s.name)}">${esc(s.name)}</span>`).join('');
       const idx = cyc.sites.findIndex((s) => s.id === cyc.current_site_id);
@@ -371,8 +352,7 @@
       <div class="site-actions">
         <button class="btn" type="button" data-action="test">Testen</button>
         <button class="btn" type="button" data-action="refresh" title="Liste dieser Seite neu laden (Verlauf bleibt erhalten)">Liste neu laden</button>
-        <button class="btn" type="button" data-action="skip" hidden title="Aktuelles Video überspringen – Stream startet neu, Zuschauer ggf. neu verbinden">⏭ Nächstes Video</button>
-        <button class="btn btn-danger" type="button" data-action="stop" hidden>Stream stoppen</button>
+        <button class="btn" type="button" data-action="skip" title="Aktuelles Video überspringen – dieser Stream startet neu, Zuschauer ggf. neu verbinden">⏭ Nächstes Video</button>
         <span class="spacer"></span>
         <button class="btn" type="button" data-action="edit">Bearbeiten</button>
         <button class="btn btn-danger" type="button" data-action="delete">Löschen</button>
@@ -396,11 +376,10 @@
   }
 
   function siteStreamLine(stream, enabled) {
-    const status = (stream && stream.status) || 'idle';
+    const status = (stream && stream.status) || 'stopped';
     const readers = (stream && stream.readers) || 0;
     const rtxt = readers === 1 ? '1 Zuschauer' : `${readers} Zuschauer`;
     if (!enabled || status === 'disabled') return { cls: '', text: 'deaktiviert' };
-    if (status === 'idle') return { cls: '', text: 'On-Demand – startet, sobald ein Client verbindet' };
     if (status === 'starting') return { cls: 'starting', text: 'startet …' };
     if (status === 'playing') return { cls: 'playing', text: readers > 0 ? `läuft · ${rtxt}` : 'läuft · keine Zuschauer' };
     if (status === 'error') return { cls: 'error', text: 'Fehler: ' + ((stream && (stream.last_error || stream.detail)) || 'unbekannt') };
@@ -427,10 +406,8 @@
         lineEl.className = 'stream-line js-stream-line ' + line.cls;
         $('.js-stream-text', lineEl).textContent = line.text;
       }
-      const stopBtn = $('[data-action="stop"]', card);
-      if (stopBtn) stopBtn.hidden = !(s.enabled && stream.status && !['idle', 'disabled'].includes(stream.status));
       const skipBtn = $('[data-action="skip"]', card);
-      if (skipBtn) skipBtn.hidden = !(s.enabled && stream.status && !['idle', 'disabled', 'stopped', 'error'].includes(stream.status));
+      if (skipBtn) skipBtn.hidden = !(s.enabled && stream.status && !['disabled', 'stopped', 'error'].includes(stream.status));
 
       const nowEl = $('.js-site-now', card);
       const bar = $('.js-site-bar', card);
@@ -454,11 +431,10 @@
         else if (waiting) text = (stream.current.title || 'Warte auf nächstes Video …');
         else if (stream.detail) text = stream.detail;
         else if (stream.status === 'error' && stream.last_error) text = 'Fehler: ' + stream.last_error;
-        else if (stream.status === 'idle') text = 'Kein Zuschauer verbunden';
         nowEl.textContent = text;
         nowEl.classList.add('empty');
         bar.style.width = '0%';
-        bar.classList.toggle('active', (!!stream.prefetch || waiting) && stream.status !== 'idle' && stream.status !== 'disabled');
+        bar.classList.toggle('active', (!!stream.prefetch || waiting) && stream.status !== 'disabled' && stream.status !== 'stopped');
         posEl.textContent = '0:00';
         durEl.textContent = '0:00';
       }
@@ -536,14 +512,6 @@
       } catch (err) { toast(err.message, true); }
       return;
     }
-    if (action === 'stop') {
-      try {
-        await api('/api/streams/' + encodeURIComponent(site.path) + '/stop', { method: 'POST' });
-        toast(`Stream „${site.name}“ gestoppt.`);
-        await refreshStatus();
-      } catch (err) { toast(err.message, true); }
-      return;
-    }
     if (action === 'skip') {
       try {
         await api('/api/streams/' + encodeURIComponent(site.path) + '/skip', { method: 'POST' });
@@ -582,9 +550,7 @@
     $('#set-refresh').value = settings.refresh_interval ?? 600;
     $('#set-history').value = settings.history_size ?? 150;
     $('#set-preload-count').value = settings.preload_per_site ?? 2;
-    $('#set-ondemand-close').value = settings.ondemand_close_after ?? 120;
     $('#set-mix').checked = settings.mix_enabled !== false;
-    $('#set-mix-ondemand').checked = settings.mix_on_demand !== false;
     $('#set-preload').checked = settings.preload_enabled !== false;
     $('#set-reencode').checked = settings.reencode_fallback !== false;
     $('#set-port').textContent = settings.rtsp_port ?? 8554;
@@ -597,9 +563,7 @@
       refresh_interval: parseInt($('#set-refresh').value, 10) || 600,
       history_size: parseInt($('#set-history').value, 10) || 0,
       preload_per_site: Math.max(0, Math.min(6, parseInt($('#set-preload-count').value, 10) || 0)),
-      ondemand_close_after: Math.max(5, Math.min(3600, parseInt($('#set-ondemand-close').value, 10) || 120)),
       mix_enabled: $('#set-mix').checked,
-      mix_on_demand: $('#set-mix-ondemand').checked,
       preload_enabled: $('#set-preload').checked,
       reencode_fallback: $('#set-reencode').checked,
     };
