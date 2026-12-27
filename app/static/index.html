@@ -146,6 +146,11 @@
           <small data-i18n="set_preload_help">So viele kommende Videos werden entlang der Mix-Rotation im Hintergrund geladen und getestet – auch für die nächste Seite rechtzeitig vor dem Seitenwechsel (0 = aus).</small>
         </label>
         <label class="field">
+          <span data-i18n="set_download_limit_label">Download-Geschwindigkeit max. (MB/s)</span>
+          <input id="set-download-limit" name="download_limit_mbps" type="number" min="0" max="1000" step="1">
+          <small data-i18n="set_download_limit_help">Globales Limit für alle Downloads (Vorladen und Wiedergabe). 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.</small>
+        </label>
+        <label class="field">
           <span data-i18n="set_ondemand_label">On-Demand-Seitenkanäle: Nachlauf ohne Zuschauer (Sekunden)</span>
           <input id="set-ondemand-close" name="ondemand_close_after" type="number" min="5" max="3600" step="5">
           <small data-i18n="set_ondemand_help">So lange laufen die On-Demand-Streams der einzelnen Seiten nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen. Der Mix-Kanal läuft dauerhaft live.</small>
@@ -207,6 +212,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=14"></script>
 </body>
 </html>

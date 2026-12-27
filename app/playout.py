@@ -48,6 +48,75 @@ LOUDNESS_TARGET_LUFS = -14.0   # YouTube-/Streaming-Niveau
 LOUDNESS_MAX_BOOST_DB = 30.0
 LOUDNESS_MAX_CUT_DB = -24.0
 LOUDNESS_LIMITER = 0.794   # ca. -2 dBFS Sample-Peak; hält AAC-True-Peak unter ~-1.0 dBTP
+
+
+class GlobalRateLimiter:
+    """Globales Download-Limit (MB/s) für alle HTTP-Downloads + yt-dlp-Prozesse.
+
+    HTTP: gemeinsamer Token-Bucket über alle Threads/Verbindungen.
+    yt-dlp: bei aktivem Limit läuft höchstens ein Prozess gleichzeitig und bekommt
+    die halbe Rate; die andere Hälfte bleibt für parallele HTTP-Downloads.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tokens = 0.0
+        self._last = time.monotonic()
+        self._provider: Any = None
+        self._ytdlp_active = 0
+        self._ytdlp_lock = asyncio.Lock()
+
+    def configure(self, provider: Any) -> None:
+        self._provider = provider
+
+    def limit_bps(self) -> int:
+        try:
+            mbps = int(self._provider() if self._provider is not None else 0) or 0
+        except Exception:
+            mbps = 0
+        return max(0, mbps) * 1024 * 1024
+
+    def http_rate_bps(self) -> int:
+        limit = self.limit_bps()
+        if limit <= 0:
+            return 0
+        if self._ytdlp_active > 0:
+            return max(1, limit // 2)
+        return limit
+
+    def consume(self, n_bytes: int) -> None:
+        """Bytes gegen das globale Limit buchen (blockiert bei Bedarf)."""
+        rate = self.http_rate_bps()
+        if rate <= 0 or n_bytes <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            elapsed = max(0.0, now - self._last)
+            self._last = now
+            capacity = max(262144, min(rate, 2 * 1024 * 1024))
+            self._tokens = min(float(capacity), self._tokens + elapsed * rate)
+            self._tokens -= n_bytes
+            wait = (-self._tokens / rate) if self._tokens < 0 else 0.0
+        if wait > 0:
+            time.sleep(min(wait, 5.0))
+
+    async def acquire_ytdlp(self) -> bool:
+        if self.limit_bps() <= 0:
+            return False
+        await self._ytdlp_lock.acquire()
+        with self._lock:
+            self._ytdlp_active = 1
+        return True
+
+    def release_ytdlp(self, token: bool) -> None:
+        if not token:
+            return
+        with self._lock:
+            self._ytdlp_active = 0
+        self._ytdlp_lock.release()
+
+
+DOWNLOAD_LIMITER = GlobalRateLimiter()
 SLATE_TITLES = {"title": "Warte auf nächstes Video …", "system": True}
 
 FFMPEG_WARN_WORDS = ("error", "failed", "invalid", "unable", "cannot", "refused", "broken", "timestamp", "non-monotonous")
@@ -1420,6 +1489,7 @@ class StreamWorker:
                             raise PublisherStopped("gestoppt")
                         if not chunk:
                             continue
+                        DOWNLOAD_LIMITER.consume(len(chunk))
                         fh.write(chunk)
                         done += len(chunk)
                         now = _time.monotonic()
@@ -1503,6 +1573,7 @@ class StreamWorker:
                                 raise RuntimeError("Download abgebrochen")
                             if not c:
                                 continue
+                            DOWNLOAD_LIMITER.consume(len(c))
                             fh.write(c)
                             written += len(c)
                             with done_lock:
@@ -1603,12 +1674,20 @@ class StreamWorker:
         if resolved.impersonate:
             args += ["--impersonate", "chrome"]
         args += ["--", resolved.url]
+        limit_bps = DOWNLOAD_LIMITER.limit_bps()
+        if limit_bps > 0:
+            args[2:2] = ["--limit-rate", str(max(1, limit_bps // 2))]
         self._progress(item, "Lade mit yt-dlp …")
         log.debug("[%s] yt-dlp: %s", self.name, " ".join(args))
-        proc = await asyncio.create_subprocess_exec(
-            adapters._ytdlp_bin(), *args,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
+        yt_token = await DOWNLOAD_LIMITER.acquire_ytdlp()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                adapters._ytdlp_bin(), *args,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+        except BaseException:
+            DOWNLOAD_LIMITER.release_ytdlp(yt_token)
+            raise
         tail: deque[str] = deque(maxlen=8)
 
         async def pump(stream: asyncio.StreamReader | None, is_err: bool) -> None:
@@ -1652,6 +1731,7 @@ class StreamWorker:
         finally:
             with contextlib.suppress(BaseException):
                 await asyncio.gather(t1, t2)
+            DOWNLOAD_LIMITER.release_ytdlp(yt_token)
         if _download_aborted(self):
             raise PublisherStopped("gestoppt")
         if code != 0:
@@ -2425,6 +2505,9 @@ class WorkerManager:
         self.mtx = mtx
         self.preloader = PreloadManager(store, scheduler)
         self.preloader.manager = self
+        DOWNLOAD_LIMITER.configure(
+            lambda: int(self.store.settings.get("download_limit_mbps", 0) or 0)
+        )
         self.workers: dict[str, StreamWorker] = {}
         self._lock = asyncio.Lock()
         self._wake = asyncio.Event()
