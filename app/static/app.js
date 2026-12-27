@@ -726,6 +726,37 @@
     return txt;
   }
 
+  // Status-Icons (Ladekringel = lädt, Zahnrad = wird bearbeitet, Haken = fertig)
+  const ICON_SPINNER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/></svg>';
+  const ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+  const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+
+  function stepPhase(detail, fallback = 'processing') {
+    const d = String(detail || '').trim().toLowerCase();
+    if (/^(lade|lädt|downloading|loading)/.test(d)) return 'loading';
+    return fallback;
+  }
+
+  function prefetchPhase(pf) {
+    if (!pf) return 'processing';
+    if (pf.phase === 'loading' || pf.phase === 'processing' || pf.phase === 'ready') return pf.phase;
+    if (pf.stage === 'download') return 'loading';
+    return stepPhase(pf.detail, 'processing');
+  }
+
+  function phaseIcon(phase) {
+    if (phase === 'loading') {
+      const label = esc(t('pending_phase_loading'));
+      return `<span class="p-icon p-spinner" role="img" title="${label}" aria-label="${label}">${ICON_SPINNER}</span>`;
+    }
+    if (phase === 'ready') {
+      const label = esc(t('pending_ready'));
+      return `<span class="p-icon p-check" role="img" title="${label}" aria-label="${label}">${ICON_CHECK}</span>`;
+    }
+    const label = esc(t('pending_phase_processing'));
+    return `<span class="p-icon p-gear" role="img" title="${label}" aria-label="${label}">${ICON_GEAR}</span>`;
+  }
+
   function renderMix() {
     const st = S.status;
     if (!st) return;
@@ -816,10 +847,14 @@
       bar.style.width = (dur > 0 ? Math.min(100, (pos / dur) * 100) : 0) + '%';
       posEl.textContent = fmtDur(pos);
       durEl.textContent = fmtDur(dur);
-      let det = '';
-      if (mt.prefetch) det = t('mix_prefetch_next') + prefetchText(mt.prefetch);
-      if (cur.system && mt.detail) det = trBackend(mt.detail);
-      detailEl.textContent = det;
+      let detHtml = '';
+      if (mt.prefetch) {
+        detHtml = phaseIcon(prefetchPhase(mt.prefetch))
+          + `<span>${esc(t('mix_prefetch_next') + prefetchText(mt.prefetch))}</span>`;
+      } else if (cur.system && mt.detail) {
+        detHtml = phaseIcon(stepPhase(mt.detail)) + `<span>${esc(trBackend(mt.detail))}</span>`;
+      }
+      detailEl.innerHTML = detHtml;
       detailEl.classList.remove('error');
     } else {
       S.mixPos = null;
@@ -840,7 +875,14 @@
         detailEl.classList.remove('error');
       } else {
         titleEl.textContent = pf ? t('mix_loading_next') : (trBackend(mt.detail) || t('mix_starting'));
-        detailEl.textContent = prefetchText(pf) || trBackend(mt.detail) || '';
+        const detText = prefetchText(pf) || trBackend(mt.detail) || '';
+        if (detText) {
+          const ph = pf ? prefetchPhase(pf)
+            : stepPhase(mt.detail, status === 'starting' ? 'processing' : 'loading');
+          detailEl.innerHTML = phaseIcon(ph) + `<span>${esc(detText)}</span>`;
+        } else {
+          detailEl.textContent = '';
+        }
         detailEl.classList.remove('error');
       }
       titleEl.classList.add('loading');
@@ -871,21 +913,6 @@
     // Danach (Warteschlange + vorgeladene Videos in Rotationsreihenfolge)
     const pendEl = $('#mix-pending');
     const items = [];
-    const ICON_SPINNER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/></svg>';
-    const ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
-    const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
-    function pendingPhaseIcon(phase) {
-      if (phase === 'loading') {
-        const label = esc(t('pending_phase_loading'));
-        return `<span class="p-icon p-spinner" role="img" title="${label}" aria-label="${label}">${ICON_SPINNER}</span>`;
-      }
-      if (phase === 'processing') {
-        const label = esc(t('pending_phase_processing'));
-        return `<span class="p-icon p-gear" role="img" title="${label}" aria-label="${label}">${ICON_GEAR}</span>`;
-      }
-      const label = esc(t('pending_ready'));
-      return `<span class="p-icon p-check" role="img" title="${label}" aria-label="${label}">${ICON_CHECK}</span>`;
-    }
     const upcoming = Array.isArray(mt.upcoming) ? mt.upcoming : (mt.pending || []);
     upcoming.forEach((p) => {
       let dur = '';
@@ -896,10 +923,10 @@
       let phase = p.phase;
       if (!phase) {
         if (p.state === 'ready' || p.state === 'queued') phase = 'ready';
-        else if (p.state === 'preparing') phase = /^\s*(lade|lädt)/i.test(p.detail || '') ? 'loading' : 'processing';
+        else if (p.state === 'preparing') phase = stepPhase(p.detail, 'processing');
         else phase = 'ready';
       }
-      let state = pendingPhaseIcon(phase);
+      let state = phaseIcon(phase);
       if (phase === 'loading' && p.pct !== null && p.pct !== undefined) {
         state += ` <span class="p-pct">${p.pct} %</span>`;
       }
@@ -907,9 +934,9 @@
     });
     if (!items.length && mt.prefetch && mt.prefetch.title) {
       const pf = mt.prefetch;
-      const phase = pf.stage === 'download' ? 'loading' : 'processing';
+      const phase = prefetchPhase(pf);
       const pct = (pf.pct !== null && pf.pct !== undefined) ? ` <span class="p-pct">${pf.pct} %</span>` : '';
-      items.push(`<li class="pending-prep">${pendingPhaseIcon(phase)}${pct} ${esc(t('pending_preparing', { pct: '', site: pf.site_name ? pf.site_name + ' – ' : '', title: pf.title }))}</li>`);
+      items.push(`<li class="pending-prep">${phaseIcon(phase)}${pct} ${esc(t('pending_preparing', { pct: '', site: pf.site_name ? pf.site_name + ' – ' : '', title: pf.title }))}</li>`);
     }
     pendEl.innerHTML = items.length ? items.join('') : '<li class="muted">–</li>';
   }
@@ -1049,14 +1076,16 @@
         durEl.textContent = fmtDur(dur);
       } else {
         let text = t('site_no_active');
+        let phase = null;
         const waiting = !!(stream.current && stream.current.system);
         if (!s.enabled) text = t('site_disabled');
-        else if (stream.prefetch) text = prefetchText(stream.prefetch);
-        else if (waiting) text = trBackend(stream.current.title) || t('site_waiting_next');
-        else if (stream.detail) text = trBackend(stream.detail);
+        else if (stream.prefetch) { text = prefetchText(stream.prefetch); phase = prefetchPhase(stream.prefetch); }
+        else if (waiting) { text = trBackend(stream.current.title) || t('site_waiting_next'); phase = 'loading'; }
+        else if (stream.detail) { text = trBackend(stream.detail); phase = stepPhase(stream.detail, 'processing'); }
         else if (stream.status === 'error' && stream.last_error) text = t('stream_error', { msg: stream.last_error });
         else if (stream.status === 'idle') text = t('site_no_viewers');
-        nowEl.textContent = text;
+        if (phase && s.enabled) nowEl.innerHTML = phaseIcon(phase) + `<span>${esc(text)}</span>`;
+        else nowEl.textContent = text;
         nowEl.classList.add('empty');
         bar.style.width = '0%';
         bar.classList.toggle('active', (!!stream.prefetch || waiting) && stream.status !== 'idle' && stream.status !== 'disabled');

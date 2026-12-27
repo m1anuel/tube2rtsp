@@ -2427,6 +2427,15 @@ class StreamWorker:
             cur["position"] = round(min(elapsed, float(cur.get("duration") or 0.0)), 2)
             st["current"] = cur
         st["pending"] = [dict(x) for x in list(self.pending_infos)[:3]]
+        pf = st.get("prefetch")
+        if isinstance(pf, dict):
+            pf = dict(pf)
+            d = str(pf.get("detail") or "").strip().lower()
+            if pf.get("stage") == "download" or d.startswith(("lade ", "lädt ")):
+                pf["phase"] = "loading"
+            else:
+                pf["phase"] = "processing"
+            st["prefetch"] = pf
         st["running"] = self.is_running()
         return st
 
