@@ -63,6 +63,8 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
             refresh_minutes = 10
     else:
         refresh_minutes = 10
+    # Einstellbar in 10er-Schritten (10–1440 Minuten)
+    refresh_minutes = max(10, min(1440, int(round(refresh_minutes / 10.0)) * 10))
     out["refresh_interval_minutes"] = refresh_minutes
     out["history_size"] = clamp_int(raw.get("history_size", 150), 0, 5000, 150)
     out["min_video_minutes"] = clamp_int(raw.get("min_video_minutes", 0), 0, 600, 0)
@@ -70,13 +72,17 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         out["reencode_fallback"] = bool(raw["reencode_fallback"])
     if "mix_enabled" in raw:
         out["mix_enabled"] = bool(raw["mix_enabled"])
-    out["ondemand_close_after"] = clamp_int(raw.get("ondemand_close_after", 120), 5, 3600, 120)
+    # On-Demand-Nachlauf in 5er-Schritten (5–3600 Sekunden)
+    ondemand_val = clamp_int(raw.get("ondemand_close_after", 120), 5, 3600, 120)
+    out["ondemand_close_after"] = max(5, min(3600, int(round(ondemand_val / 5.0)) * 5))
     if "preload_enabled" in raw:
         out["preload_enabled"] = bool(raw["preload_enabled"])
     # Migration: alte Einstellung „pro Seite“ wird zum allgemeinen Vorrat (gesamt).
     preload_raw = raw.get("preload_count", raw.get("preload_per_site", 2))
     out["preload_count"] = clamp_int(preload_raw, 0, 20, 2)
-    out["download_limit_mbps"] = clamp_int(raw.get("download_limit_mbps", 0), 0, 1000, 0)
+    # Download-Limit in 10er-Schritten (0–1000 MB/s; 0 = unbegrenzt)
+    dl_val = clamp_int(raw.get("download_limit_mbps", 0), 0, 1000, 0)
+    out["download_limit_mbps"] = max(0, min(1000, int(round(dl_val / 10.0)) * 10))
     out["rtsp_port"] = clamp_int(raw.get("rtsp_port", 8554), 1, 65535, 8554)
     return out
 

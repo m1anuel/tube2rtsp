@@ -127,7 +127,7 @@
         </label>
         <label class="field">
           <span data-i18n="set_refresh_label">Listen neu laden alle (Minuten)</span>
-          <input id="set-refresh" name="refresh_interval_minutes" type="number" min="1" max="1440" step="1">
+          <input id="set-refresh" name="refresh_interval_minutes" type="number" min="10" max="1440" step="10">
           <small data-i18n="set_refresh_help">Die Listen werden automatisch im Hintergrund neu geladen; danach beginnt die Auswahl wieder oben in der gewählten Sortierung.</small>
         </label>
         <label class="field">
@@ -147,7 +147,7 @@
         </label>
         <label class="field">
           <span data-i18n="set_download_limit_label">Download-Geschwindigkeit max. (MB/s)</span>
-          <input id="set-download-limit" name="download_limit_mbps" type="number" min="0" max="1000" step="1">
+          <input id="set-download-limit" name="download_limit_mbps" type="number" min="0" max="1000" step="10">
           <small data-i18n="set_download_limit_help">Globales Limit für alle Downloads (Vorladen und Wiedergabe). 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.</small>
         </label>
         <label class="field">
@@ -212,6 +212,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=15"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

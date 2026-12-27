@@ -1181,12 +1181,12 @@
     e.preventDefault();
     const body = {
       video_quality: $('#set-quality').value,
-      refresh_interval_minutes: Math.max(1, Math.min(1440, parseInt($('#set-refresh').value, 10) || 10)),
+      refresh_interval_minutes: Math.max(10, Math.min(1440, Math.round((parseInt($('#set-refresh').value, 10) || 10) / 10) * 10)),
       history_size: parseInt($('#set-history').value, 10) || 0,
       min_video_minutes: Math.max(0, Math.min(600, parseInt($('#set-min-duration').value, 10) || 0)),
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
-      download_limit_mbps: Math.max(0, Math.min(1000, parseInt($('#set-download-limit').value, 10) || 0)),
-      ondemand_close_after: Math.max(5, Math.min(3600, parseInt($('#set-ondemand-close').value, 10) || 120)),
+      download_limit_mbps: Math.max(0, Math.min(1000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
+      ondemand_close_after: Math.max(5, Math.min(3600, Math.round((parseInt($('#set-ondemand-close').value, 10) || 120) / 5) * 5)),
       mix_enabled: $('#set-mix').checked,
       preload_enabled: $('#set-preload').checked,
       reencode_fallback: $('#set-reencode').checked,
