@@ -711,8 +711,17 @@ class StreamWorker:
         preloader = self.manager.preloader
         dl_dir: Path | None = None
         try:
+            def _on_preload_wait(entry: PreloadEntry) -> None:
+                # Solange ein bereits zugewiesenes Vorrat-Video noch lädt, Fortschritt anzeigen,
+                # statt die Oberfläche nur „Warte auf nächstes Video …“ sehen zu lassen.
+                self._set_prefetch({
+                    "stage": "preload", "title": item.title, "site_name": item.site_name,
+                    "pct": entry.pct,
+                    "detail": entry.detail or "Warte auf vorab geladenes Video …",
+                })
+
             try:
-                entry = await preloader.acquire(item)
+                entry = await preloader.acquire(item, _on_preload_wait)
             except asyncio.CancelledError:
                 preloader.give_back(item)
                 raise
@@ -929,6 +938,7 @@ class StreamWorker:
                     raise RuntimeError("Download abgebrochen")
                 sess = None
                 resp = None
+                written = 0
                 try:
                     sess = curl_requests.Session(impersonate="chrome")
                     hs = dict(headers)
@@ -963,6 +973,9 @@ class StreamWorker:
                     raise
                 except Exception as exc:
                     last_exc = exc
+                    if written:
+                        with done_lock:
+                            state["done"] = max(0, state["done"] - written)
                     with contextlib.suppress(FileNotFoundError):
                         part_path.unlink()
                     if attempt == 0 and not self.stop_event.is_set() and not abort.is_set():
@@ -977,17 +990,43 @@ class StreamWorker:
             raise RuntimeError(f"Teil {idx} fehlgeschlagen: {last_exc}")
 
         results: dict[int, Path] = {}
+        pending = {i: (s, e) for i, s, e in parts}
+        last_errors: dict[int, Exception] = {}
+        rounds = 3
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dl") as ex:
-            futures = {ex.submit(_fetch_part, i, s, e): i for i, s, e in parts}
-            try:
+            # Einzelne Teile können z. B. durch kurzzeitige SSL-/DNS-Aussetzer scheitern.
+            # Statt den ganzen Download abzubrechen und langsam per Einzelverbindung neu
+            # zu starten, werden nur die fehlenden Teile erneut versucht.
+            for round_no in range(rounds):
+                if not pending:
+                    break
+                if abort.is_set():
+                    raise RuntimeError("Download abgebrochen")
+                if round_no:
+                    _time.sleep(1.0 * round_no)
+                futures = {ex.submit(_fetch_part, i, s, e): i for i, (s, e) in pending.items()}
+                round_errors: dict[int, Exception] = {}
                 for fut in as_completed(futures):
                     idx = futures[fut]
-                    results[idx] = fut.result()
-            except BaseException:
-                abort.set()
-                for fut in futures:
-                    fut.cancel()
-                raise
+                    try:
+                        results[idx] = fut.result()
+                    except PublisherStopped:
+                        abort.set()
+                        for f in futures:
+                            f.cancel()
+                        raise
+                    except Exception as exc:
+                        round_errors[idx] = exc
+                pending = {i: pending[i] for i in round_errors}
+                last_errors = round_errors
+                if round_errors:
+                    log.debug(
+                        "[%s] Paralleler Download: %d Teil(e) fehlgeschlagen (Versuch %d/%d): %s – versuche erneut",
+                        self.name, len(round_errors), round_no + 1, rounds, next(iter(round_errors.values())),
+                    )
+        if pending:
+            idx = sorted(pending)[0]
+            raise RuntimeError(f"Teil {idx} fehlgeschlagen: {last_errors.get(idx)}")
 
         with open(out_path, "wb") as out:
             for i, _, _ in parts:
@@ -1571,12 +1610,16 @@ class PreloadManager:
         self._wake(site_id)
         return chosen.item
 
-    async def acquire(self, item: VideoItem) -> PreloadEntry | None:
+    async def acquire(self, item: VideoItem, progress_cb: Any = None) -> PreloadEntry | None:
         entry = self.entries.get(item.uid)
         if entry is None:
             return None
-        if not entry.done_event.is_set():
-            await entry.done_event.wait()
+        while not entry.done_event.is_set():
+            if progress_cb is not None:
+                with contextlib.suppress(Exception):
+                    progress_cb(entry)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(entry.done_event.wait(), timeout=0.5)
         if entry.state == "ready" and entry.media_path:
             entry.claimed = True
             return entry
