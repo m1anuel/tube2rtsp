@@ -73,10 +73,28 @@
       opacity: 0; transition: opacity .2s ease; pointer-events: none;
     }
     #statusMsg.show { opacity: 1; }
+    #soundBtn {
+      position: fixed; right: calc(12px + env(safe-area-inset-right));
+      bottom: calc(20px + env(safe-area-inset-bottom)); z-index: 7;
+      appearance: none; border: 1px solid rgba(255,255,255,.28); cursor: pointer;
+      display: inline-flex; align-items: center; gap: 8px;
+      min-height: 48px; padding: 10px 18px; border-radius: 999px;
+      background: rgba(0,0,0,.72); color: #fff; font-family: inherit;
+      font-size: .95rem; font-weight: 700; backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px); touch-action: manipulation;
+      box-shadow: 0 8px 24px rgba(0,0,0,.4);
+      animation: soundPulse 1.8s ease-in-out infinite;
+    }
+    #soundBtn.hidden { display: none; }
+    #soundBtn:active { transform: translateY(1px); filter: brightness(1.12); }
+    @keyframes soundPulse {
+      0%, 100% { box-shadow: 0 8px 24px rgba(0,0,0,.4), 0 0 0 0 rgba(168,85,247,.55); }
+      50% { box-shadow: 0 8px 24px rgba(0,0,0,.4), 0 0 0 9px rgba(168,85,247,0); }
+    }
   </style>
 </head>
 <body>
-  <video id="player" playsinline webkit-playsinline controls preload="auto"></video>
+  <video id="player" autoplay muted playsinline webkit-playsinline controls preload="auto"></video>
 
   <div id="topbar" class="hidden">
     <div id="meta">
@@ -94,6 +112,10 @@
     <div id="startText">Tippen zum Starten</div>
     <div id="startHint">Stream wird geladen und im Vollbild geöffnet.</div>
   </div>
+
+  <button id="soundBtn" type="button" class="hidden">
+    <span aria-hidden="true">🔊</span><span id="soundLabel">Ton an</span>
+  </button>
 
   <div id="statusMsg" role="status" aria-live="polite"></div>
 
@@ -117,6 +139,7 @@
         nextFailed: 'Wechsel fehlgeschlagen',
         reconnect: 'Verbinde neu …',
         waiting: 'Warte auf Video …',
+        sound: 'Ton an',
       },
       en: {
         next: 'Next video',
@@ -127,6 +150,7 @@
         nextFailed: 'Switch failed',
         reconnect: 'Reconnecting …',
         waiting: 'Waiting for video …',
+        sound: 'Sound on',
       },
     };
     const t = (k) => (TXT[lang] && TXT[lang][k]) || TXT.de[k];
@@ -135,11 +159,13 @@
     document.getElementById('startHint').textContent = t('hint');
     document.getElementById('nextLabel').textContent = t('next');
     document.getElementById('nextBtn').setAttribute('aria-label', t('next'));
+    document.getElementById('soundLabel').textContent = t('sound');
 
     const video = document.getElementById('player');
     const topbar = document.getElementById('topbar');
     const overlay = document.getElementById('startOverlay');
     const nextBtn = document.getElementById('nextBtn');
+    const soundBtn = document.getElementById('soundBtn');
     const titleEl = document.getElementById('title');
     const siteEl = document.getElementById('site');
     const statusEl = document.getElementById('statusMsg');
@@ -166,17 +192,35 @@
       }
     }
 
+    function onAutoplayBlocked() {
+      // Stummer Autostart wurde blockiert (z. B. iOS Energiesparmodus):
+      // manuellen Start-Overlay zeigen; ein Tipp startet mit Ton.
+      if (!started || !video.muted) return;
+      started = false;
+      teardownPlayer();
+      overlay.classList.remove('hidden');
+      topbar.classList.add('hidden');
+      soundBtn.classList.add('hidden');
+      try { video.pause(); } catch (e) { /* ignore */ }
+    }
+
+    function attemptPlay() {
+      try {
+        const p = video.play();
+        if (p && p.catch) p.catch(() => { onAutoplayBlocked(); });
+      } catch (e) { onAutoplayBlocked(); }
+    }
+
     function setupPlayer() {
       if (!started) return;
       teardownPlayer();
       const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
       lastAdvance = Date.now();
       if (nativeHls) {
-        // iOS Safari / macOS Safari: natives HLS (Standard-FMP4, kein LL-HLS)
+        // iOS Safari / macOS Safari: natives MPEG-TS-HLS (kompatibel über HTTP/1.1-Proxy)
         video.src = hlsUrl + '?t=' + Date.now();
         try { video.load(); } catch (e) { /* ignore */ }
-        const p = video.play();
-        if (p && p.catch) p.catch(() => {});
+        attemptPlay();
         return;
       }
       if (window.Hls && window.Hls.isSupported()) {
@@ -189,10 +233,7 @@
         });
         hls.loadSource(hlsUrl);
         hls.attachMedia(video);
-        hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-          const p = video.play();
-          if (p && p.catch) p.catch(() => {});
-        });
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => { attemptPlay(); });
         hls.on(window.Hls.Events.ERROR, (_ev, data) => {
           if (!data || !data.fatal) return;
           showStatus(t('reconnect'), 1800);
@@ -203,8 +244,7 @@
       }
       // Fallback: nativer Versuch
       video.src = hlsUrl + '?t=' + Date.now();
-      const p = video.play();
-      if (p && p.catch) p.catch(() => {});
+      attemptPlay();
     }
 
     video.addEventListener('error', () => {
@@ -239,28 +279,56 @@
       } catch (e) { /* iOS Safari ohne Element-Fullscreen: Seite füllt bereits den Viewport */ }
     }
 
+    function unmuteAndFullscreen() {
+      if (started) {
+        video.muted = false;
+        video.volume = 1;
+      }
+      soundBtn.classList.add('hidden');
+      requestFullscreenSafe();
+      attemptPlay();
+    }
+
     function startPlayback() {
       if (started) return;
       started = true;
       overlay.classList.add('hidden');
       topbar.classList.remove('hidden');
+      soundBtn.classList.add('hidden');
       video.muted = false;
       video.volume = 1;
       setupPlayer();
       requestFullscreenSafe();
-      try {
-        const p = video.play();
-        if (p && p.catch) p.catch(() => {});
-      } catch (e) { /* ignore */ }
     }
     overlay.addEventListener('click', startPlayback);
     overlay.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startPlayback(); }
     });
+    soundBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      unmuteAndFullscreen();
+    });
+    // Erste Berührung irgendwo auf der Seite (z. B. native Controls oder Next-Button)
+    // schaltet sofort den Ton ein und fordert Vollbild an.
+    document.addEventListener('pointerdown', () => {
+      if (started && video.muted) unmuteAndFullscreen();
+    }, { capture: true, once: true });
+
+    function autoStart() {
+      if (started) return;
+      started = true;
+      overlay.classList.add('hidden');
+      topbar.classList.remove('hidden');
+      video.muted = true;
+      video.volume = 0;
+      setupPlayer();
+      soundBtn.classList.remove('hidden');
+    }
 
     let busy = false;
     nextBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
+      if (video.muted) { video.muted = false; video.volume = 1; soundBtn.classList.add('hidden'); }
       if (busy) return;
       busy = true;
       nextBtn.disabled = true;
@@ -304,6 +372,7 @@
     }
     setInterval(refreshMeta, 2000);
     refreshMeta();
+    autoStart();
 
     // Doppeltipp-Zoom verhindern
     document.addEventListener('gesturestart', (e) => e.preventDefault());
