@@ -177,9 +177,9 @@
     const nextVideoBtn = $('#btn-mix-next-video');
     if (nextVideoBtn) {
       nextVideoBtn.disabled = !(enabled !== false && mixRunning);
-      nextVideoBtn.title = !mixRunning
-        ? 'Mix-Kanal läuft gerade nicht'
-        : 'Aktuelles Video überspringen – nächstes Video der Rotation (Stream bleibt verbunden)';
+      nextVideoBtn.dataset.tip = !mixRunning
+        ? 'Nächstes Video – Mix-Kanal läuft gerade nicht'
+        : 'Nächstes Video – aktuelles überspringen (Stream bleibt verbunden)';
     }
     const repeatVideoBtn = $('#btn-mix-repeat-video');
     if (repeatVideoBtn) {
@@ -190,11 +190,11 @@
       repeatVideoBtn.classList.toggle('btn-primary', repeatOn);
       repeatVideoBtn.classList.toggle('is-active', repeatOn);
       repeatVideoBtn.setAttribute('aria-pressed', repeatOn ? 'true' : 'false');
-      repeatVideoBtn.title = repeatOn
+      repeatVideoBtn.dataset.tip = repeatOn
         ? 'Wiederholen aktiv – aktuelles Video läuft in Schleife (klicken zum Ausschalten)'
         : (curReal
           ? 'Aktuelles Video wiederholen (Loop), bis ausgeschaltet wird'
-          : 'Kein laufendes Video zum Wiederholen');
+          : 'Wiederholen – kein laufendes Video aktiv');
     }
     const nextBtn = $('#btn-mix-next-site');
     if (nextBtn) {

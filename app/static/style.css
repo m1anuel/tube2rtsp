@@ -153,10 +153,12 @@ main.wrap { padding: 26px 0 40px; display: flex; flex-direction: column; gap: 22
 .btn-danger:hover { background: rgba(248, 113, 113, 0.18); border-color: rgba(248, 113, 113, 0.45); }
 /* Große Symbol-Buttons in der Titelleiste (Nächstes Video / Wiederholen) */
 .btn-topbar-icon {
+  position: relative;
   width: 38px; height: 38px; padding: 0; border-radius: 10px;
 }
-.btn-topbar-icon svg { display: block; }
-.btn-topbar-icon:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-topbar-icon svg { display: block; transition: opacity 0.15s; }
+.btn-topbar-icon:disabled { opacity: 1; cursor: not-allowed; }
+.btn-topbar-icon:disabled svg { opacity: 0.45; }
 /* Wiederholen: auch inaktiv deutlich sichtbar in sanftem Violett, aktiv im Verlauf */
 .btn-repeat {
   color: #c4b5fd; background: rgba(168, 85, 247, 0.18);
@@ -168,8 +170,27 @@ main.wrap { padding: 26px 0 40px; display: flex; flex-direction: column; gap: 22
   box-shadow: 0 6px 18px rgba(168, 85, 247, 0.35);
 }
 .btn-repeat.btn-primary:hover, .btn-repeat.is-active:hover { opacity: 1; color: #fff; background: var(--gradient); filter: brightness(1.08); border-color: transparent; }
-.btn-repeat:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-repeat:disabled { cursor: not-allowed; }
+.btn-repeat:disabled svg { opacity: 0.55; }
 .btn-repeat.btn-primary:disabled { opacity: 1; }
+.btn-repeat.btn-primary:disabled svg { opacity: 1; }
+/* Funktionstext-Tooltip bei Hover/Fokus */
+.btn-topbar-icon::after {
+  content: attr(data-tip);
+  position: absolute; top: calc(100% + 10px); left: 50%;
+  transform: translateX(-50%) translateY(-4px);
+  width: max-content; max-width: 260px; white-space: normal; text-align: center;
+  padding: 6px 10px; border-radius: 8px;
+  background: #141720; color: #f3f4f6; border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  font-size: 0.76rem; font-weight: 500; line-height: 1.35;
+  pointer-events: none; opacity: 0; visibility: hidden;
+  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
+  z-index: 40;
+}
+.btn-topbar-icon:hover::after, .btn-topbar-icon:focus-visible::after {
+  opacity: 1; visibility: visible; transform: translateX(-50%) translateY(0);
+}
 .icon-btn {
   appearance: none; cursor: pointer;
   width: 30px; height: 30px; display: inline-grid; place-items: center;
