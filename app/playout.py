@@ -2045,6 +2045,20 @@ class StreamWorker:
         state = {"done": 0, "bytes": 0, "last": 0.0}
         log.debug("[%s] HLS: %d Segmente von %s", self.name, total, resolved.url[:100])
 
+        # Eine curl-Session pro Worker-Thread wiederverwenden (Keep-Alive/HTTP2):
+        # vermeidet DNS-Auflösung + TLS-Handshake pro Segment und ist deutlich schneller.
+        thread_local = threading.local()
+        thread_sessions: list[Any] = []
+
+        def get_session() -> Any:
+            sess = getattr(thread_local, "sess", None)
+            if sess is None:
+                sess = curl_requests.Session(impersonate="chrome")
+                thread_local.sess = sess
+                with lock:
+                    thread_sessions.append(sess)
+            return sess
+
         def write_stream(sess: Any, url: str, fh: Any) -> int:
             resp = sess.get(url, headers=headers, timeout=45, stream=True)
             got = 0
@@ -2068,23 +2082,17 @@ class StreamWorker:
         # Init-Segment (falls vorhanden, z. B. fMP4-HLS) zuerst laden
         init_bytes = 0
         if init_url:
-            sess = curl_requests.Session(impersonate="chrome")
-            try:
-                with open(out_path, "wb") as fh:
-                    init_bytes = write_stream(sess, init_url, fh)
-            finally:
-                with contextlib.suppress(Exception):
-                    sess.close()
+            with open(out_path, "wb") as fh:
+                init_bytes = write_stream(get_session(), init_url, fh)
 
         def fetch_seg(idx: int, url: str) -> tuple[int, Path]:
             part_path = dl_dir / f"hls-seg-{idx:05d}.ts"
             last_exc: Exception | None = None
-            for attempt in range(3):
+            for attempt in range(6):
                 if abort.is_set() or _download_aborted(self):
                     raise PublisherStopped("gestoppt")
-                sess = None
+                sess = get_session()
                 try:
-                    sess = curl_requests.Session(impersonate="chrome")
                     with open(part_path, "wb") as fh:
                         got = write_stream(sess, url, fh)
                     if got < 100:
@@ -2104,18 +2112,21 @@ class StreamWorker:
                     last_exc = exc
                     with contextlib.suppress(FileNotFoundError):
                         part_path.unlink()
-                    if attempt == 2 or _download_aborted(self):
-                        raise
-                    _time.sleep(0.4 * (attempt + 1))
-                finally:
-                    if sess is not None:
+                    old_sess = getattr(thread_local, "sess", None)
+                    if old_sess is not None:
+                        thread_local.sess = None
                         with contextlib.suppress(Exception):
-                            sess.close()
+                            old_sess.close()
+                    if attempt == 5 or _download_aborted(self):
+                        raise
+                    # Kurzzeitige DNS-/Netzwerk-Aussetzer (z. B. xhcdn-Hosts) abwarten
+                    _time.sleep(min(2.5, 0.5 * (attempt + 1)))
             raise RuntimeError(f"Segment {idx} fehlgeschlagen: {last_exc}")
 
         parts: dict[int, Path] = {}
         workers = min(12, total)
         pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hls")
+        futs: dict[Any, int] = {}
         try:
             futs = {pool.submit(fetch_seg, i, u): i for i, u in enumerate(seg_urls)}
             for fut in as_completed(futs):
@@ -2128,6 +2139,9 @@ class StreamWorker:
             raise
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
+            for sess in thread_sessions:
+                with contextlib.suppress(Exception):
+                    sess.close()
 
         with open(out_path, "ab" if init_url else "wb") as out:
             for i in range(total):
