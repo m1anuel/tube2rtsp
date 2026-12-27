@@ -68,7 +68,8 @@ sort order, and description.
 - Sites rotate in order after the configured video count; failing or empty sites are skipped.
 - Lists refresh on a configurable interval; recently played videos per site are skipped; failed
   sources are retried with exponential backoff.
-- Preloading keeps a configurable number of ready videos per site. Large files are fetched in
+- Preloading keeps a configurable total number of upcoming videos along the mix rotation,
+  including the following site's videos in time before a site switch. Large files are fetched in
   parallel parts when the source supports it. Unplayable entries are skipped before they reach
   playback. The ready pool has a fixed size cap and refills as videos are consumed. The web UI
   shows pool status per site.
@@ -81,7 +82,7 @@ sort order, and description.
 | Video quality | Preferred or maximum quality |
 | List refresh interval | Restart selection from the top of the chosen sort order |
 | History size | Recently played videos per site to skip |
-| Preload pool size | Ready videos per site; zero disables the pool |
+| Preload count | Total upcoming videos preloaded along the mix rotation (includes the next site ahead of a site switch); zero disables preloading |
 | Mix channel enabled | Make the mix channel available (runs continuously live) |
 | On-demand grace period (site channels) | Seconds a per-site channel keeps running without viewers before it stops (5–3600, default 120) |
 | Preload enabled | Preload and pre-test upcoming videos |

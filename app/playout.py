@@ -1942,13 +1942,15 @@ class PreloadEntry:
 
 
 class PreloadManager:
-    """Hält pro aktivierter Seite die nächsten Videos vorab getestet und geladen bereit.
+    """Hält entlang der Mix-Rotation die nächsten Videos vorab getestet und geladen bereit.
 
-    Ablauf je Seite: Scheduler wählt das nächste noch nicht gespielte Video → Adapter löst
-    die Video-URL auf → Download (parallel bei großen Dateien) → ffprobe-Prüfung. Erst dann
-    landet es im Vorrat. Nicht abspielbare Einträge (z. B. Paywall-/Partner-Links oder nicht
-    unterstützte Ziele) werden hier vorab erkannt, als fehlgeschlagen markiert und übersprungen. Mix- und Seiten-Worker
-    bekommen zuerst die vorbereiteten Einträge und müssen nur noch das MPEG-TS remuxen.
+    Allgemeiner Vorrat (gesamt): Der Planer geht von der aktuellen Mix-Position aus und plant
+    die nächsten N Videos in Rotationsreihenfolge – inklusive der Videos der nächsten Seite,
+    sobald ein Seitenwechsel ansteht. Scheduler wählt das nächste noch nicht gespielte Video →
+    Adapter löst die Video-URL auf → Download (parallel bei großen Dateien) → ffprobe-Prüfung.
+    Nicht abspielbare Einträge werden vorab erkannt, als fehlgeschlagen markiert und übersprungen.
+    Mix- und Seiten-Worker bekommen zuerst die vorbereiteten Einträge und müssen nur noch das
+    MPEG-TS remuxen.
     """
 
     def __init__(self, store: ConfigStore, scheduler: PlaylistManager) -> None:
@@ -1956,11 +1958,11 @@ class PreloadManager:
         self.scheduler = scheduler
         self.queues: dict[str, deque[PreloadEntry]] = {}
         self.entries: dict[str, PreloadEntry] = {}
-        self.site_loops: dict[str, asyncio.Task] = {}
-        self.site_wake: dict[str, asyncio.Event] = {}
+        self.manager: "WorkerManager | None" = None
         self._supervisor: asyncio.Task | None = None
         self._wake_event: asyncio.Event | None = None
         self._started = False
+        self._exhausted_sites: set[str] = set()
 
     # ------------------------------------------------------------------ Lebenszyklus
     async def start(self) -> None:
@@ -1977,13 +1979,6 @@ class PreloadManager:
             with contextlib.suppress(BaseException):
                 await self._supervisor
             self._supervisor = None
-        loops = list(self.site_loops.items())
-        self.site_loops.clear()
-        for _, task in loops:
-            task.cancel()
-        for _, task in loops:
-            with contextlib.suppress(BaseException):
-                await task
         for entry in list(self.entries.values()):
             self._abort_entry(entry, release=True)
         self.entries.clear()
@@ -1993,100 +1988,153 @@ class PreloadManager:
     def kick(self) -> None:
         if self._wake_event is not None:
             self._wake_event.set()
-        for ev in self.site_wake.values():
-            ev.set()
 
-    def _wake(self, site_id: str) -> None:
-        ev = self.site_wake.get(site_id)
-        if ev is not None:
-            ev.set()
+    def _wake(self, site_id: str | None = None) -> None:
+        self.kick()
 
     def _limit(self) -> int:
         s = self.store.settings
         if not s.get("preload_enabled", True):
             return 0
         try:
-            return max(0, min(6, int(s.get("preload_per_site", 2) or 0)))
+            return max(0, min(20, int(s.get("preload_count", 2) or 0)))
         except Exception:
             return 2
 
-    # ------------------------------------------------------------------ Supervisor
+    # ------------------------------------------------------------------ Supervisor / Planer
     async def _supervise(self) -> None:
-        while True:
+        while self._started:
             try:
-                self._reconcile()
+                await self._plan()
             except asyncio.CancelledError:
                 raise
             except Exception:
-                log.exception("Preload-Supervisor-Fehler")
+                log.exception("Preload-Planer-Fehler")
             assert self._wake_event is not None
             self._wake_event.clear()
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._wake_event.wait(), timeout=1.0)
+                await asyncio.wait_for(self._wake_event.wait(), timeout=0.5)
 
-    def _reconcile(self) -> None:
-        limit = self._limit()
-        enabled_ids = {s["id"] for s in self.store.enabled_sites()} if limit > 0 else set()
-        for sid in list(self.site_loops):
-            if sid not in enabled_ids:
-                task = self.site_loops.pop(sid, None)
-                if task is not None and not task.done():
-                    task.cancel()
-                self.reset_site(sid)
-        for sid in list(self.queues):
-            if sid not in enabled_ids:
-                self.reset_site(sid)
-        for sid in list(self.entries):
-            entry = self.entries.get(sid)
-            if entry is not None and entry.site_id not in enabled_ids and not entry.claimed:
-                self._abort_entry(entry, release=True)
-        for sid in enabled_ids:
-            task = self.site_loops.get(sid)
-            if task is None or task.done():
-                ev = self.site_wake.setdefault(sid, asyncio.Event())
-                ev.clear()
-                self.queues.setdefault(sid, deque())
-                self.site_loops[sid] = asyncio.create_task(self._site_loop(sid), name=f"preload-loop-{sid}")
+    def _rotation_plan(self, count: int) -> list[dict[str, Any]]:
+        """Nächste `count` Video-Positionen der Mix-Rotation (Seitenfolge ab aktueller Position)."""
+        sites = self.store.enabled_sites()
+        if not sites or count <= 0:
+            return []
+        by_id = {s["id"]: s for s in sites}
+        order = [s["id"] for s in sites]
+        worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
+        site_id: str | None = None
+        on_site = 0
+        if worker is not None and worker.kind == "mix":
+            site_id = worker.mix_site_id
+            on_site = worker.mix_videos_on_site
+        if site_id not in by_id:
+            site_id = order[0]
+            on_site = 0
+        plan: list[dict[str, Any]] = []
+        guard = count * len(order) + len(order) + 2
+        while len(plan) < count and guard > 0:
+            guard -= 1
+            site = by_id.get(site_id or "")
+            if site is None:
+                site_id = order[0]
+                on_site = 0
+                continue
+            limit = max(1, int(site.get("count_before_switch") or 3))
+            if on_site < limit:
+                take = min(count - len(plan), limit - on_site)
+                plan.extend([site] * take)
+                on_site += take
+            if on_site >= limit:
+                idx = order.index(site_id or order[0])
+                site_id = order[(idx + 1) % len(order)]
+                on_site = 0
+        return plan
 
     def _total_ready_bytes(self) -> int:
         return sum(e.size for e in self.entries.values() if e.state == "ready" and not e.claimed)
 
-    async def _site_loop(self, site_id: str) -> None:
-        wake = self.site_wake.setdefault(site_id, asyncio.Event())
-        try:
-            while self._started:
-                limit = self._limit()
-                site = self.store.get_site(site_id)
-                if limit <= 0 or not site or not site.get("enabled", True):
-                    return
-                q = self.queues.setdefault(site_id, deque())
-                wake.clear()
-                # Immer nur ein Video pro Seite gleichzeitig vorbereiten: das erste ist
-                # schneller fertig und steht sofort bereit, während das nächste lädt.
-                if any(e.state == "preparing" for e in q):
-                    with contextlib.suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(wake.wait(), timeout=2.0)
+    async def _plan(self) -> None:
+        limit = self._limit()
+        enabled_sites = self.store.enabled_sites()
+        enabled_ids = {s["id"] for s in enabled_sites}
+        # Gelöschte/deaktivierte Seiten aufräumen
+        for sid in list(self.queues):
+            if sid not in enabled_ids:
+                self.reset_site(sid)
+        for entry in list(self.entries.values()):
+            if entry.site_id not in enabled_ids and not entry.claimed:
+                self._abort_entry(entry, release=True)
+        if limit <= 0:
+            for sid in list(self.queues):
+                self.reset_site(sid)
+            for entry in list(self.entries.values()):
+                if not entry.claimed:
+                    self._abort_entry(entry, release=True)
+            return
+        plan = self._rotation_plan(limit)
+        required: dict[str, int] = {}
+        for site in plan:
+            required[site["id"]] = required.get(site["id"], 0) + 1
+        # Nicht mehr benötigte Vorrats-Einträge (hinteres Ende der Seiten-Warteschlange) freigeben
+        for sid in list(self.queues):
+            q = self.queues.get(sid)
+            if q is None:
+                continue
+            want = required.get(sid, 0)
+            active = [e for e in q if e.state in ("preparing", "ready") and not e.claimed]
+            overflow = len(active) - want
+            if overflow > 0:
+                for entry in reversed(list(active)):
+                    if overflow <= 0:
+                        break
+                    self._abort_entry(entry, release=False)
+                    self.scheduler.unpick(entry.item.uid)
+                    overflow -= 1
+        # Fehlende Einträge in Rotationsreihenfolge anlegen (pro Seite weiterhin nur ein
+        # gleichzeitiger Download; die nächste Seite wird rechtzeitig mit vorgeladen).
+        have: dict[str, int] = {}
+        preparing_sites: set[str] = set()
+        for sid, q in self.queues.items():
+            for entry in q:
+                if entry.claimed or entry.state not in ("preparing", "ready"):
                     continue
-                if len(q) >= limit or self._total_ready_bytes() >= PRELOAD_MAX_TOTAL_BYTES:
-                    with contextlib.suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(wake.wait(), timeout=2.0)
-                    continue
+                have[sid] = have.get(sid, 0) + 1
+                if entry.state == "preparing":
+                    preparing_sites.add(sid)
+        needed = {sid: max(0, required.get(sid, 0) - have.get(sid, 0)) for sid in required}
+        for site in plan:
+            sid = site["id"]
+            if needed.get(sid, 0) <= 0:
+                continue
+            if sid in preparing_sites:
+                continue
+            if self._total_ready_bytes() >= PRELOAD_MAX_TOTAL_BYTES:
+                break
+            if sid in self._exhausted_sites:
+                continue
+            try:
                 item = await self.scheduler.pick_for_site(site)
-                if item is None:
-                    with contextlib.suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(wake.wait(), timeout=2.0)
-                    continue
-                entry = PreloadEntry(item=item, site_id=site_id)
-                q.append(entry)
-                self.entries[item.uid] = entry
-                entry.task = asyncio.create_task(
-                    self._prepare_entry(entry, {**site}), name=f"preload-{site_id}-{item.id}",
-                )
-                await asyncio.sleep(0.02)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("Preload-Schleife für %s fehlgeschlagen", site_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("Vorladen: Auswahl für %s fehlgeschlagen: %s", site.get("name", sid), exc)
+                continue
+            if item is None:
+                if not any(e.site_id == sid and e.state in ("preparing", "ready") for e in self.entries.values()):
+                    self._exhausted_sites.add(sid)
+                continue
+            self._exhausted_sites.discard(sid)
+            q = self.queues.setdefault(sid, deque())
+            entry = PreloadEntry(item=item, site_id=sid)
+            q.append(entry)
+            self.entries[item.uid] = entry
+            entry.task = asyncio.create_task(
+                self._prepare_entry(entry, {**site}), name=f"preload-{sid}-{item.id}",
+            )
+            have[sid] = have.get(sid, 0) + 1
+            needed[sid] -= 1
+            preparing_sites.add(sid)
 
     # ------------------------------------------------------------------ Eintrag vorbereiten
     def _progress_cb(self, entry: PreloadEntry) -> Any:
@@ -2199,6 +2247,7 @@ class PreloadManager:
                 continue  # Worker räumt die Datei nach dem Remux selbst auf
             self._abort_entry(entry, release=True)
         self.queues[site_id] = deque()
+        self._exhausted_sites.discard(site_id)
         self._wake(site_id)
 
     def reset_all(self) -> None:
@@ -2207,6 +2256,7 @@ class PreloadManager:
         for entry in list(self.entries.values()):
             if not entry.claimed and entry.site_id not in {s["id"] for s in self.store.sites}:
                 self._abort_entry(entry, release=True)
+        self._exhausted_sites.clear()
         self.kick()
 
     # ------------------------------------------------------------------ Schnittstelle zu den Workern
@@ -2291,6 +2341,7 @@ class WorkerManager:
         self.scheduler = scheduler
         self.mtx = mtx
         self.preloader = PreloadManager(store, scheduler)
+        self.preloader.manager = self
         self.workers: dict[str, StreamWorker] = {}
         self._lock = asyncio.Lock()
         self._wake = asyncio.Event()

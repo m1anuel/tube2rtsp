@@ -27,7 +27,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "mix_enabled": True,          # Mix-Kanal aktiv (läuft dauerhaft live)
     "ondemand_close_after": 120,  # Sekunden, die On-Demand-Seitenkanäle ohne Zuschauer weiterlaufen
     "preload_enabled": True,      # nächste Videos im Hintergrund vorladen/testen
-    "preload_per_site": 2,        # so viele Videos pro Seite im Vorrat halten
+    "preload_count": 2,           # so viele kommende Videos gesamt entlang der Mix-Rotation vorladen
     "rtsp_port": 8554,
 }
 
@@ -60,7 +60,9 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     out["ondemand_close_after"] = clamp_int(raw.get("ondemand_close_after", 120), 5, 3600, 120)
     if "preload_enabled" in raw:
         out["preload_enabled"] = bool(raw["preload_enabled"])
-    out["preload_per_site"] = clamp_int(raw.get("preload_per_site", 2), 0, 6, 2)
+    # Migration: alte Einstellung „pro Seite“ wird zum allgemeinen Vorrat (gesamt).
+    preload_raw = raw.get("preload_count", raw.get("preload_per_site", 2))
+    out["preload_count"] = clamp_int(preload_raw, 0, 20, 2)
     out["rtsp_port"] = clamp_int(raw.get("rtsp_port", 8554), 1, 65535, 8554)
     return out
 

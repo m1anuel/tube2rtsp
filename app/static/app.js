@@ -466,8 +466,8 @@
       if (rt.failed_count) parts.push(`Fehler: ${rt.failed_count}`);
       if (rt.last_refresh_age !== null && rt.last_refresh_age !== undefined) parts.push(`Liste geladen vor ${rt.last_refresh_age}s`);
       const pl = s.preload || {};
-      if (pl.enabled) {
-        let ptxt = `Vorrat: ${pl.ready || 0}/${pl.limit || 0} bereit`;
+      if (pl.enabled && ((pl.ready || 0) > 0 || (pl.preparing || 0) > 0)) {
+        let ptxt = `Vorrat: ${pl.ready || 0} bereit`;
         if (pl.preparing) {
           const pr = pl.progress;
           ptxt += `, lädt${pr && pr.pct !== null && pr.pct !== undefined ? ' ' + pr.pct + ' %' : ' …'}`;
@@ -577,7 +577,7 @@
     sel.innerHTML = qualities.map((q) => `<option value="${esc(q.value)}" ${q.value === settings.video_quality ? 'selected' : ''}>${esc(q.label)}</option>`).join('');
     $('#set-refresh').value = settings.refresh_interval ?? 600;
     $('#set-history').value = settings.history_size ?? 150;
-    $('#set-preload-count').value = settings.preload_per_site ?? 2;
+    $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-ondemand-close').value = settings.ondemand_close_after ?? 120;
     $('#set-mix').checked = settings.mix_enabled !== false;
     $('#set-preload').checked = settings.preload_enabled !== false;
@@ -591,7 +591,7 @@
       video_quality: $('#set-quality').value,
       refresh_interval: parseInt($('#set-refresh').value, 10) || 600,
       history_size: parseInt($('#set-history').value, 10) || 0,
-      preload_per_site: Math.max(0, Math.min(6, parseInt($('#set-preload-count').value, 10) || 0)),
+      preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       ondemand_close_after: Math.max(5, Math.min(3600, parseInt($('#set-ondemand-close').value, 10) || 120)),
       mix_enabled: $('#set-mix').checked,
       preload_enabled: $('#set-preload').checked,
