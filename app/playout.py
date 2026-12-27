@@ -8,6 +8,8 @@ import logging
 import os
 import re
 import shutil
+import socket
+import socketserver
 import sys
 import threading
 import time
@@ -15,7 +17,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import httpx
 
@@ -53,11 +55,10 @@ LOUDNESS_LIMITER = 0.794   # ca. -2 dBFS Sample-Peak; hält AAC-True-Peak unter 
 class GlobalRateLimiter:
     """Globales Download-Limit (Mbit/s) für alle HTTP-Downloads + yt-dlp-Prozesse.
 
-    HTTP: gemeinsamer Token-Bucket über alle Threads/Verbindungen.
-    yt-dlp: bei aktivem Limit läuft höchstens ein Prozess gleichzeitig, mit einem
-    einzelnen Fragment-Stream (--concurrent-fragments 1, sonst würde yt-dlp das
-    Limit pro Fragment anwenden) und der halben Rate; die andere Hälfte bleibt
-    für parallele HTTP-Downloads.
+    Alle begrenzten Downloads (direkte HTTP-Downloads und yt-dlp über den lokalen
+    Drossel-Proxy) buchen ihre Bytes gegen denselben Token-Bucket. So teilen sich
+    alle Verbindungen und auch mehrere gleichzeitige yt-dlp-Prozesse exakt das
+    globale Limit.
 
     Bootstrap: Das erste Video nach dem Start lädt ohne Limit (damit der Stream
     schneller anfängt). Dafür kann genau ein Download das Bootstrap-Recht
@@ -69,8 +70,6 @@ class GlobalRateLimiter:
         self._tokens = 0.0
         self._last = time.monotonic()
         self._provider: Any = None
-        self._ytdlp_active = 0
-        self._ytdlp_lock = asyncio.Lock()
         self._bootstrap_available = False
 
     def reset_bootstrap(self) -> None:
@@ -105,12 +104,7 @@ class GlobalRateLimiter:
         return max(0, mbit) * 1_000_000 // 8
 
     def http_rate_bps(self) -> int:
-        limit = self.limit_bps()
-        if limit <= 0:
-            return 0
-        if self._ytdlp_active > 0:
-            return max(1, limit // 2)
-        return limit
+        return self.limit_bps()
 
     def consume(self, n_bytes: int) -> None:
         """Bytes gegen das globale Limit buchen (blockiert bei Bedarf)."""
@@ -128,23 +122,130 @@ class GlobalRateLimiter:
         if wait > 0:
             time.sleep(min(wait, 5.0))
 
-    async def acquire_ytdlp(self) -> bool:
-        if self.limit_bps() <= 0:
-            return False
-        await self._ytdlp_lock.acquire()
-        with self._lock:
-            self._ytdlp_active = 1
-        return True
-
-    def release_ytdlp(self, token: bool) -> None:
-        if not token:
-            return
-        with self._lock:
-            self._ytdlp_active = 0
-        self._ytdlp_lock.release()
 
 
 DOWNLOAD_LIMITER = GlobalRateLimiter()
+
+
+class _ThrottleProxyHandler(socketserver.BaseRequestHandler):
+    """Minimaler lokaler HTTP/CONNECT-Proxy, der Antwort-Bytes durch den Token-Bucket leitet."""
+
+    def handle(self) -> None:
+        client = self.request
+        client.settimeout(300)
+        try:
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = client.recv(8192)
+                if not chunk:
+                    return
+                buf += chunk
+                if len(buf) > 65536:
+                    return
+            head, rest = buf.split(b"\r\n\r\n", 1)
+            lines = head.split(b"\r\n")
+            try:
+                method, target, version = lines[0].decode("latin-1").split(" ", 2)
+            except Exception:
+                return
+            if method.upper() == "CONNECT":
+                host, _, port = target.rpartition(":")
+                if not host or not port.isdigit():
+                    return
+                remote = socket.create_connection((host.strip("[]"), int(port)), timeout=20)
+                remote.settimeout(300)
+                client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                if rest:
+                    remote.sendall(rest)
+                self._relay(client, remote)
+                return
+            # Einfacher HTTP-Proxy (kein CONNECT): absolute URI in Ursprungsform umschreiben
+            if not target.lower().startswith("http://"):
+                client.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                return
+            u = urlsplit(target)
+            host = u.hostname or ""
+            port = u.port or 80
+            path = u.path or "/"
+            if u.query:
+                path += "?" + u.query
+            remote = socket.create_connection((host, port), timeout=20)
+            remote.settimeout(300)
+            out_lines = [f"{method} {path} {version}".encode("latin-1")]
+            for ln in lines[1:]:
+                low = ln.lower()
+                if low.startswith(b"proxy-connection:") or low.startswith(b"proxy-authorization:"):
+                    continue
+                out_lines.append(ln)
+            remote.sendall(b"\r\n".join(out_lines) + b"\r\n\r\n" + rest)
+            self._relay(client, remote)
+        except Exception:
+            pass
+        finally:
+            with contextlib.suppress(Exception):
+                client.close()
+
+    @staticmethod
+    def _relay(client: socket.socket, remote: socket.socket) -> None:
+        done = threading.Event()
+
+        def forward(src: socket.socket, dst: socket.socket, throttle: bool) -> None:
+            try:
+                while not done.is_set():
+                    data = src.recv(65536)
+                    if not data:
+                        break
+                    if throttle:
+                        DOWNLOAD_LIMITER.consume(len(data))
+                    dst.sendall(data)
+            except Exception:
+                pass
+            finally:
+                done.set()
+                with contextlib.suppress(Exception):
+                    dst.shutdown(socket.SHUT_WR)
+                with contextlib.suppress(Exception):
+                    src.close()
+                with contextlib.suppress(Exception):
+                    dst.close()
+
+        # Client → Server (Anfragen/Upload) ungedrosselt, Server → Client (Antwort/Body)
+        # durch den globalen Token-Bucket.
+        up = threading.Thread(target=forward, args=(client, remote, False), daemon=True)
+        up.start()
+        forward(remote, client, True)
+        up.join(timeout=2.0)
+        with contextlib.suppress(Exception):
+            remote.close()
+        with contextlib.suppress(Exception):
+            client.close()
+
+
+class _ThrottleProxyServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 128
+
+
+_THROTTLE_PROXY_LOCK = threading.Lock()
+_THROTTLE_PROXY_PORT = 0
+
+
+def throttle_proxy_port() -> int:
+    """Lokalen Drossel-Proxy starten (einmalig) und seinen Port zurückgeben."""
+    global _THROTTLE_PROXY_PORT
+    with _THROTTLE_PROXY_LOCK:
+        if _THROTTLE_PROXY_PORT <= 0:
+            srv = _ThrottleProxyServer(("127.0.0.1", 0), _ThrottleProxyHandler)
+            _THROTTLE_PROXY_PORT = int(srv.server_address[1])
+            threading.Thread(
+                target=srv.serve_forever, kwargs={"poll_interval": 0.2},
+                daemon=True, name="dl-throttle-proxy",
+            ).start()
+            log.info("[download] Drossel-Proxy läuft auf 127.0.0.1:%d", _THROTTLE_PROXY_PORT)
+        return _THROTTLE_PROXY_PORT
+
+
 SLATE_TITLES = {"title": "Warte auf nächstes Video …", "system": True}
 
 FFMPEG_WARN_WORDS = ("error", "failed", "invalid", "unable", "cannot", "refused", "broken", "timestamp", "non-monotonous")
@@ -1849,9 +1950,9 @@ class StreamWorker:
         limit_bps = 0 if unlimited else DOWNLOAD_LIMITER.limit_bps()
         args = [
             "--no-playlist", "--no-progress", "--newline", "--no-warnings", "--no-mtime",
-            # Bei aktivem Limit nur ein Fragment gleichzeitig: --limit-rate gilt pro
-            # Fragment-Stream, 8 parallele Fragmente würden das Limit 8-fach überschreiten.
-            "--concurrent-fragments", "1" if limit_bps > 0 else "8",
+            # HLS-Fragmente (z. B. xHamster) sind klein und latenzbehaftet: mehrere
+            # parallel laden; das globale Limit erzwingt der lokale Drossel-Proxy.
+            "--concurrent-fragments", "16",
             "--merge-output-format", "mp4", "-f", fmt,
             "-o", "media.%(ext)s", "--paths", f"home:{dl_dir}",
         ]
@@ -1863,18 +1964,14 @@ class StreamWorker:
             args += ["--impersonate", "chrome"]
         args += ["--", resolved.url]
         if limit_bps > 0:
-            args[2:2] = ["--limit-rate", str(max(1, limit_bps // 2))]
+            # Alle Antwort-Bytes laufen durch den Token-Bucket (auch mehrere yt-dlp-Prozesse).
+            args[2:2] = ["--proxy", f"http://127.0.0.1:{throttle_proxy_port()}"]
         self._progress(item, "Lade mit yt-dlp …")
         log.debug("[%s] yt-dlp: %s", self.name, " ".join(args))
-        yt_token = False if unlimited else await DOWNLOAD_LIMITER.acquire_ytdlp()
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                adapters._ytdlp_bin(), *args,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-        except BaseException:
-            DOWNLOAD_LIMITER.release_ytdlp(yt_token)
-            raise
+        proc = await asyncio.create_subprocess_exec(
+            adapters._ytdlp_bin(), *args,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
         tail: deque[str] = deque(maxlen=8)
 
         async def pump(stream: asyncio.StreamReader | None, is_err: bool) -> None:
@@ -1918,7 +2015,6 @@ class StreamWorker:
         finally:
             with contextlib.suppress(BaseException):
                 await asyncio.gather(t1, t2)
-            DOWNLOAD_LIMITER.release_ytdlp(yt_token)
         if _download_aborted(self):
             raise PublisherStopped("gestoppt")
         if code != 0:
