@@ -23,6 +23,18 @@
       width: 100vw; height: 100vh; height: 100dvh;
       background: #000; object-fit: contain; display: block;
     }
+    #loading {
+      position: fixed; inset: 0; z-index: 4; display: grid; place-items: center;
+      pointer-events: none;
+    }
+    #loading.hidden { display: none; }
+    #loading .spinner {
+      width: 46px; height: 46px; border-radius: 50%;
+      border: 4px solid rgba(255,255,255,.16);
+      border-top-color: #c084fc; border-right-color: #ec4899;
+      animation: player-spin .85s linear infinite;
+    }
+    @keyframes player-spin { to { transform: rotate(360deg); } }
     #topbar {
       position: fixed; top: 0; left: 0; right: 0; z-index: 5;
       display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
@@ -96,6 +108,8 @@
 <body>
   <video id="player" autoplay muted playsinline webkit-playsinline controls preload="auto"></video>
 
+  <div id="loading" class="hidden" aria-hidden="true"><div class="spinner"></div></div>
+
   <div id="topbar" class="hidden">
     <div id="meta">
       <div id="site"></div>
@@ -119,7 +133,6 @@
 
   <div id="statusMsg" role="status" aria-live="polite"></div>
 
-  <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
   <script>
   (() => {
     'use strict';
@@ -140,6 +153,7 @@
         reconnect: 'Verbinde neu …',
         waiting: 'Warte auf Video …',
         sound: 'Ton an',
+        loadFailed: 'Player konnte nicht geladen werden',
       },
       en: {
         next: 'Next video',
@@ -151,6 +165,7 @@
         reconnect: 'Reconnecting …',
         waiting: 'Waiting for video …',
         sound: 'Sound on',
+        loadFailed: 'Could not load player',
       },
     };
     const t = (k) => (TXT[lang] && TXT[lang][k]) || TXT.de[k];
@@ -166,17 +181,23 @@
     const overlay = document.getElementById('startOverlay');
     const nextBtn = document.getElementById('nextBtn');
     const soundBtn = document.getElementById('soundBtn');
+    const loadingEl = document.getElementById('loading');
     const titleEl = document.getElementById('title');
     const siteEl = document.getElementById('site');
     const statusEl = document.getElementById('statusMsg');
     const hlsUrl = `/hls/${encodeURIComponent(streamName)}/index.m3u8`;
+    const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
 
     let hls = null;
     let started = false;
-    let retryTimer = null;
+    let setupGen = 0;
+    let reconnectTimer = null;
+    let reconnectDelay = 1500;
     let statusTimer = null;
+    let waitingTimer = null;
     let lastTime = 0;
-    let lastAdvance = Date.now();
+    let lastTimeAdvance = Date.now();
+    let hlsLoaderPromise = null;
 
     function showStatus(msg, ms = 1600) {
       statusEl.textContent = msg;
@@ -185,19 +206,51 @@
       if (ms > 0) statusTimer = setTimeout(() => statusEl.classList.remove('show'), ms);
     }
 
+    function showLoading(on) {
+      loadingEl.classList.toggle('hidden', !on);
+    }
+
+    function clearReconnectTimer() {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    }
+
     function teardownPlayer() {
+      setupGen++;
+      clearReconnectTimer();
+      clearTimeout(waitingTimer);
       if (hls) {
         try { hls.destroy(); } catch (e) { /* ignore */ }
         hls = null;
       }
     }
 
-    function onAutoplayBlocked() {
-      // Stummer Autostart wurde blockiert (z. B. iOS Energiesparmodus):
-      // manuellen Start-Overlay zeigen; ein Tipp startet mit Ton.
-      if (!started || !video.muted) return;
+    function onPlaybackAdvance() {
+      lastTimeAdvance = Date.now();
+      reconnectDelay = 1500;
+      clearReconnectTimer();
+      clearTimeout(waitingTimer);
+      showLoading(false);
+    }
+
+    function scheduleReconnect(message) {
+      if (!started) return;
+      if (message) showStatus(message, 2000);
+      if (reconnectTimer) return;
+      const delay = reconnectDelay;
+      reconnectDelay = Math.min(8000, Math.round(reconnectDelay * 1.6));
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        setupPlayer();
+      }, delay);
+    }
+
+    function showStartOverlay() {
       started = false;
       teardownPlayer();
+      showLoading(false);
       overlay.classList.remove('hidden');
       topbar.classList.add('hidden');
       soundBtn.classList.add('hidden');
@@ -205,67 +258,163 @@
     }
 
     function attemptPlay() {
+      const myGen = setupGen;
       try {
         const p = video.play();
-        if (p && p.catch) p.catch(() => { onAutoplayBlocked(); });
-      } catch (e) { onAutoplayBlocked(); }
+        if (!p || !p.catch) return;
+        p.catch(() => {
+          // Veralteter Play-Versuch (z. B. durch neues Setup unterbrochen) → ignorieren
+          if (!started || myGen !== setupGen) return;
+          if (!video.muted) {
+            // Ton blockiert (z. B. iOS nach Neuverbindung): stumm starten und Ton-Button zeigen
+            video.muted = true;
+            video.volume = 0;
+            soundBtn.classList.remove('hidden');
+            try {
+              const p2 = video.play();
+              if (p2 && p2.catch) {
+                p2.catch(() => {
+                  if (started && video.muted && myGen === setupGen) showStartOverlay();
+                });
+              }
+            } catch (e) {
+              showStartOverlay();
+            }
+          } else {
+            // Auch stummer Autoplay blockiert (z. B. iOS Energiesparmodus)
+            showStartOverlay();
+          }
+        });
+      } catch (e) {
+        if (myGen === setupGen) showStartOverlay();
+      }
+    }
+
+    // hls.js wird nur bei Bedarf (Nicht-Safari) nachgeladen – blockiert iOS nicht mehr.
+    function loadHlsJs() {
+      if (window.Hls) return Promise.resolve(window.Hls);
+      if (hlsLoaderPromise) return hlsLoaderPromise;
+      const sources = [
+        'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js',
+        'https://unpkg.com/hls.js@1/dist/hls.min.js',
+      ];
+      hlsLoaderPromise = new Promise((resolve, reject) => {
+        let idx = 0;
+        const next = () => {
+          if (idx >= sources.length) {
+            hlsLoaderPromise = null;
+            reject(new Error('hls.js unavailable'));
+            return;
+          }
+          const src = sources[idx++];
+          const s = document.createElement('script');
+          let done = false;
+          const timer = setTimeout(() => {
+            if (done) return;
+            done = true;
+            s.remove();
+            next();
+          }, 6000);
+          s.src = src;
+          s.async = true;
+          s.onload = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            if (window.Hls) resolve(window.Hls);
+            else { s.remove(); next(); }
+          };
+          s.onerror = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            s.remove();
+            next();
+          };
+          document.head.appendChild(s);
+        };
+        next();
+      });
+      return hlsLoaderPromise;
+    }
+
+    function startNativeHls() {
+      video.src = hlsUrl + (hlsUrl.includes('?') ? '&' : '?') + 't=' + Date.now();
+      try { video.load(); } catch (e) { /* ignore */ }
+      attemptPlay();
     }
 
     function setupPlayer() {
       if (!started) return;
       teardownPlayer();
-      const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
-      lastAdvance = Date.now();
+      const myGen = setupGen;
+      showLoading(true);
+      lastTimeAdvance = Date.now();
       if (nativeHls) {
-        // iOS Safari / macOS Safari: natives MPEG-TS-HLS (kompatibel über HTTP/1.1-Proxy)
-        video.src = hlsUrl + '?t=' + Date.now();
-        try { video.load(); } catch (e) { /* ignore */ }
-        attemptPlay();
+        // iOS Safari / macOS Safari: natives MPEG-TS-HLS
+        startNativeHls();
         return;
       }
-      if (window.Hls && window.Hls.isSupported()) {
-        hls = new window.Hls({
+      loadHlsJs().then((Hls) => {
+        if (!started || myGen !== setupGen) return;
+        if (!Hls.isSupported || !Hls.isSupported()) {
+          startNativeHls();
+          return;
+        }
+        hls = new Hls({
           lowLatencyMode: false,
-          liveSyncDurationCount: 3,
-          manifestLoadingMaxRetry: 20,
-          levelLoadingMaxRetry: 20,
-          fragLoadingMaxRetry: 20,
+          // Sekunden statt Segmentanzahl: geringe Latenz auch bei langen Keyframe-Segmenten
+          liveSyncDuration: 3,
+          liveMaxLatencyDuration: 12,
+          maxBufferLength: 20,
+          backBufferLength: 30,
+          manifestLoadingMaxRetry: 10,
+          manifestLoadingRetryDelay: 1000,
+          levelLoadingMaxRetry: 10,
+          fragLoadingMaxRetry: 10,
         });
         hls.loadSource(hlsUrl);
         hls.attachMedia(video);
-        hls.on(window.Hls.Events.MANIFEST_PARSED, () => { attemptPlay(); });
-        hls.on(window.Hls.Events.ERROR, (_ev, data) => {
-          if (!data || !data.fatal) return;
-          showStatus(t('reconnect'), 1800);
-          clearTimeout(retryTimer);
-          retryTimer = setTimeout(setupPlayer, 1800);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (started && myGen === setupGen) attemptPlay();
         });
-        return;
-      }
-      // Fallback: nativer Versuch
-      video.src = hlsUrl + '?t=' + Date.now();
-      attemptPlay();
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (!data || !data.fatal || myGen !== setupGen) return;
+          scheduleReconnect(t('reconnect'));
+        });
+      }).catch(() => {
+        if (!started || myGen !== setupGen) return;
+        showLoading(false);
+        showStatus(t('loadFailed'), 3000);
+        scheduleReconnect();
+      });
     }
 
     video.addEventListener('error', () => {
       if (!started) return;
-      showStatus(t('reconnect'), 1800);
-      clearTimeout(retryTimer);
-      retryTimer = setTimeout(() => { setupPlayer(); }, 1800);
+      scheduleReconnect(t('reconnect'));
+    });
+    video.addEventListener('playing', () => {
+      onPlaybackAdvance();
     });
     video.addEventListener('timeupdate', () => {
       if (video.currentTime !== lastTime) {
         lastTime = video.currentTime;
-        lastAdvance = Date.now();
+        onPlaybackAdvance();
       }
     });
-    // Standbild-/Hänger-Erkennung (z. B. iOS nach Netzwerkwechsel)
+    video.addEventListener('waiting', () => {
+      if (!started) return;
+      clearTimeout(waitingTimer);
+      waitingTimer = setTimeout(() => {
+        if (started && video.readyState < 3) showLoading(true);
+      }, 700);
+    });
+    // Standbild-/Hänger-Erkennung (z. B. iOS nach Netzwerkwechsel oder im Hintergrund)
     setInterval(() => {
-      if (!started || video.paused) return;
-      if (video.readyState < 3 && Date.now() - lastAdvance > 9000) {
-        lastAdvance = Date.now();
-        showStatus(t('reconnect'), 1600);
-        setupPlayer();
+      if (!started || video.paused || video.ended || video.seeking) return;
+      if (Date.now() - lastTimeAdvance > 10000) {
+        scheduleReconnect(t('reconnect'));
       }
     }, 2000);
 
@@ -286,7 +435,7 @@
       }
       soundBtn.classList.add('hidden');
       requestFullscreenSafe();
-      attemptPlay();
+      if (started) attemptPlay();
     }
 
     function startPlayback() {
@@ -308,9 +457,11 @@
       e.stopPropagation();
       unmuteAndFullscreen();
     });
-    // Erste Berührung irgendwo auf der Seite (z. B. native Controls oder Next-Button)
-    // schaltet sofort den Ton ein und fordert Vollbild an.
-    document.addEventListener('pointerdown', () => {
+    // Erste Berührung irgendwo auf der Seite (z. B. Video/Controls/Next-Button)
+    // schaltet sofort den Ton ein und fordert Vollbild an. Der Ton-Button selbst wird
+    // über seinen click-Handler behandelt (zuverlässige User-Gesture für Fullscreen).
+    document.addEventListener('pointerdown', (e) => {
+      if (e.target && e.target.closest && e.target.closest('#soundBtn')) return;
       if (started && video.muted) unmuteAndFullscreen();
     }, { capture: true, once: true });
 
@@ -321,56 +472,113 @@
       topbar.classList.remove('hidden');
       video.muted = true;
       video.volume = 0;
-      setupPlayer();
       soundBtn.classList.remove('hidden');
+      setupPlayer();
     }
 
+    // ------------------------------------------------------------------ Status / Metadaten
+    async function fetchStatus() {
+      const res = await fetch('/api/status', { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }
+
+    function currentInfo(st) {
+      if (!st) return { cur: null, site: '' };
+      if (isMix) {
+        const cur = (st.mix && st.mix.current) || null;
+        return {
+          cur,
+          site: (cur && cur.site_name && !cur.system) ? cur.site_name : 'Mix',
+        };
+      }
+      const s = (st.sites || []).find((x) => x.path === streamName);
+      return {
+        cur: (s && s.stream && s.stream.current) || null,
+        site: (s && s.name) || streamName,
+      };
+    }
+
+    function videoKey(st) {
+      const { cur } = currentInfo(st);
+      if (!cur || cur.system || !cur.title) return '';
+      return [cur.started_at || '', cur.title || '', cur.site_name || ''].join('|');
+    }
+
+    function applyMeta(st) {
+      const { cur, site } = currentInfo(st);
+      siteEl.textContent = site;
+      if (cur && !cur.system && cur.title) {
+        titleEl.textContent = cur.title;
+      } else {
+        titleEl.textContent = t('waiting');
+      }
+    }
+
+    async function refreshMeta() {
+      try {
+        const st = await fetchStatus();
+        applyMeta(st);
+      } catch (e) { /* ignore */ }
+    }
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     let busy = false;
     nextBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (video.muted) { video.muted = false; video.volume = 1; soundBtn.classList.add('hidden'); }
+      if (video.muted) {
+        video.muted = false;
+        video.volume = 1;
+        soundBtn.classList.add('hidden');
+      }
       if (busy) return;
       busy = true;
       nextBtn.disabled = true;
       showStatus(t('switching'), 0);
+      let prevKey = '';
+      let changed = false;
       try {
+        try {
+          const st0 = await fetchStatus();
+          applyMeta(st0);
+          prevKey = videoKey(st0);
+        } catch (err) { /* ignore */ }
         const url = isMix ? '/api/mix/next-video' : `/api/streams/${encodeURIComponent(streamName)}/skip`;
         const res = await fetch(url, { method: 'POST' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
-        showStatus(t('switched'), 1200);
+        if (!isMix) {
+          // Seitenkanal wird neu gestartet: nach kurzer Zeit frisch verbinden
+          setTimeout(() => { if (started) setupPlayer(); }, 600);
+        }
+        // Warten, bis der neue Titel/Startzeitpunkt im Status sichtbar ist –
+        // verhindert Doppel-Skip bei schnellem Mehrfachtippen und aktualisiert die Anzeige sofort.
+        const deadline = Date.now() + 8000;
+        while (Date.now() < deadline) {
+          await sleep(250);
+          try {
+            const st = await fetchStatus();
+            applyMeta(st);
+            const key = videoKey(st);
+            if (key && key !== prevKey) {
+              changed = true;
+              break;
+            }
+          } catch (err) { /* ignore */ }
+        }
+        showStatus(t(changed ? 'switched' : 'nextFailed'), changed ? 1200 : 2400);
       } catch (err) {
         showStatus(t('nextFailed'), 2400);
       } finally {
-        setTimeout(() => { busy = false; nextBtn.disabled = false; }, 700);
+        busy = false;
+        nextBtn.disabled = false;
+        refreshMeta();
       }
-      refreshMeta();
     });
 
-    async function refreshMeta() {
-      try {
-        const res = await fetch('/api/status', { cache: 'no-store' });
-        if (!res.ok) return;
-        const st = await res.json();
-        let cur = null;
-        let site = '';
-        if (isMix) {
-          cur = (st.mix && st.mix.current) || null;
-          site = (cur && cur.site_name && !cur.system) ? cur.site_name : 'Mix';
-        } else {
-          const s = (st.sites || []).find((x) => x.path === streamName);
-          cur = s && s.stream ? s.stream.current : null;
-          site = (s && s.name) || streamName;
-        }
-        if (cur && !cur.system && cur.title) {
-          titleEl.textContent = cur.title;
-          siteEl.textContent = site;
-        } else {
-          titleEl.textContent = t('waiting');
-          siteEl.textContent = site;
-        }
-      } catch (e) { /* ignore */ }
-    }
     setInterval(refreshMeta, 2000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshMeta();
+    });
     refreshMeta();
     autoStart();
 
