@@ -174,10 +174,17 @@
     const urlEl = $('#mix-url');
     urlEl.textContent = rtspUrl('mix');
 
+    const mixRunning = ['playing', 'starting'].includes(status);
+    const nextVideoBtn = $('#btn-mix-next-video');
+    if (nextVideoBtn) {
+      nextVideoBtn.disabled = !(enabled !== false && mixRunning);
+      nextVideoBtn.title = !mixRunning
+        ? 'Mix-Kanal läuft gerade nicht (On-Demand)'
+        : 'Aktuelles Video überspringen – nächstes Video der Rotation (Stream bleibt verbunden)';
+    }
     const nextBtn = $('#btn-mix-next-site');
     if (nextBtn) {
       const enabledCount = (st.sites || []).filter((x) => x.enabled).length;
-      const mixRunning = ['playing', 'starting'].includes(status);
       nextBtn.disabled = !(enabled !== false && enabledCount > 1 && mixRunning);
       nextBtn.title = enabledCount < 2
         ? 'Mindestens zwei aktivierte Seiten nötig'
@@ -1128,6 +1135,14 @@
     $('#sites-list').addEventListener('change', onSitesChange);
     $('#settings-form').addEventListener('submit', onSettingsSubmit);
 
+    $('#btn-mix-next-video').addEventListener('click', async () => {
+      try {
+        await api('/api/mix/next-video', { method: 'POST' });
+        toast('Nächstes Video – Stream bleibt verbunden.');
+        S.lastSitesSig = '';
+        await refreshStatus();
+      } catch (e) { toast(e.message, true); }
+    });
     $('#btn-mix-next-site').addEventListener('click', async () => {
       try {
         const res = await api('/api/mix/next-site', { method: 'POST' });

@@ -90,6 +90,8 @@ sort order, and description.
 
 ## Web UI actions
 
+- **Next video** on the mix channel skips the current video and continues with the next video of
+  the rotation; the RTSP stream stays connected and clients keep playing without reconnecting.
 - **Next site** on the mix channel jumps to the next active site immediately while the mix is
   running; the RTSP stream stays connected and clients keep playing without reconnecting.
 - **Restart mix** restarts the mix channel while it is running.

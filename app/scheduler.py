@@ -119,6 +119,17 @@ class PlaylistManager:
     def release(self, uid: str) -> None:
         self.in_use.discard(uid)
 
+    def unpick(self, uid: str) -> None:
+        """Nie gespieltes, nur vorausgewähltes Video wieder freigeben (nicht im Verlauf behalten)."""
+        self.in_use.discard(uid)
+        site_id, sep, vid = uid.partition(":")
+        if not sep or not vid:
+            return
+        rt = self.runtimes.get(site_id)
+        if rt is not None and vid in rt.history:
+            rt.history.pop(vid, None)
+            self._save_history()
+
     def release_many(self, uids: set[str] | list[str]) -> None:
         for uid in list(uids):
             self.in_use.discard(uid)

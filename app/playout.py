@@ -310,8 +310,13 @@ class StreamWorker:
         self.skip_event = asyncio.Event()
         self._switch_ack = asyncio.Event()
         self._switching = False
+        self._switch_mode: str | None = None      # "site" | "video"
         self._switch_target: str | None = None
         self._epoch = 0
+        self._pick_seq = 0
+        self._pick_snapshots: dict[str, tuple[int, str | None, int]] = {}
+        self._drop_snaps: list[tuple[int, str | None, int]] = []
+        self._last_end_offset = 0.0
         self._prepare_cancel = threading.Event()
         self._cleanup_done = False
         self._ffmpeg_lines: deque[str] = deque(maxlen=12)
@@ -366,16 +371,32 @@ class StreamWorker:
         """Mix-Stream auf die nächste Seite umschalten, ohne den Publisher zu trennen."""
         if self.kind != "mix":
             return
+        self._switch_mode = "site"
         self._switch_target = site_id
         self._epoch += 1
         if not self._switching:
             self._switch_ack.clear()
             self._switching = True
+            self._drop_snaps = []
         self.mix_site_id = site_id
         self.mix_videos_on_site = 0
         self.skip_event.set()
         site = self.store.get_site(site_id) or {}
         log.info("[%s] Seitenwechsel angefordert: %s", self.name, site.get("name", site_id))
+
+    def request_next_video(self) -> None:
+        """Aktuelles Mix-Video überspringen und mit dem nächsten der Rotation weitermachen (Stream bleibt an)."""
+        if self.kind != "mix":
+            return
+        self._switch_mode = "video"
+        self._switch_target = None
+        self._epoch += 1
+        if not self._switching:
+            self._switch_ack.clear()
+            self._switching = True
+            self._drop_snaps = []
+        self.skip_event.set()
+        log.info("[%s] Nächstes Video angefordert", self.name)
 
     # ------------------------------------------------------------------ Lebenszyklus
     async def _run_guarded(self) -> None:
@@ -424,6 +445,8 @@ class StreamWorker:
         self.pending_infos.clear()
         self.scheduler.release_many(self.held)
         self.held.clear()
+        self._pick_snapshots.clear()
+        self._drop_snaps.clear()
         self.state["current"] = None
         self.state["pending"] = []
         self.state["prefetch"] = None
@@ -490,6 +513,7 @@ class StreamWorker:
             tail = " | ".join(list(self._ffmpeg_lines)[-3:])
             raise WorkerError("Publisher hat die Verbindung nicht angenommen" + (f": {tail}" if tail else ""))
         self.next_offset = max(slate_start + slate_dur, SLATE_DURATION) + GAP
+        self._last_end_offset = self.next_offset
         self.state["status"] = "playing"
         self.state["detail"] = ""
         self._started_at = time.monotonic()
@@ -533,6 +557,8 @@ class StreamWorker:
                 continue
             if self.pending_infos and not seg.info.get("system"):
                 self.pending_infos.popleft()
+            if seg.uid:
+                self._pick_snapshots.pop(seg.uid, None)
             info = dict(seg.info)
             info["started_at"] = time.time()
             self.state["current"] = info
@@ -556,7 +582,9 @@ class StreamWorker:
                 base = seg.info.get("offset")
                 if base is None:
                     base = max(0.0, seg.next_offset - seg.duration)
-                self.next_offset = float(base) + elapsed + GAP
+                new_offset = float(base) + elapsed + GAP
+                self.next_offset = new_offset
+                self._last_end_offset = new_offset
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(seg.ts_path)
                 if seg.uid:
@@ -566,6 +594,7 @@ class StreamWorker:
                 self.state["position"] = None
                 self._switch_ack.set()
                 continue
+            self._last_end_offset = seg.next_offset
             self.state["current"] = None
             self.state["position"] = None
             if seg.uid:
@@ -607,21 +636,129 @@ class StreamWorker:
             await asyncio.wait_for(self.stop_event.wait(), timeout=seconds)
 
     # ------------------------------------------------------------------ Producer
+    def _restore_snapshots(self, snaps: list[tuple[int, str | None, int]]) -> None:
+        for _, site_id, count in sorted(snaps, key=lambda x: x[0], reverse=True):
+            self.mix_site_id = site_id
+            self.mix_videos_on_site = count
+
+    async def _retime_segment(self, seg: Segment, new_offset: float) -> Segment:
+        """Bereits remuxtes Segment per Copy-Remux auf die neue Zeitachse setzen."""
+        src = Path(seg.ts_path)
+        out = src.parent / f"retime-{time.time_ns()}.ts"
+        cmd = [
+            FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-i", str(src),
+            "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+            "-output_ts_offset", f"{new_offset:.3f}", "-muxdelay", "0", "-muxpreload", "0",
+            "-f", "mpegts", str(out),
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            try:
+                _, err = await asyncio.wait_for(proc.communicate(), timeout=300.0)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(FileNotFoundError):
+                    out.unlink()
+                raise RuntimeError("Umsetzen auf neue Zeitachse: Zeitüberschreitung")
+            if proc.returncode != 0 or not out.exists() or out.stat().st_size < 1024:
+                tail = err.decode("utf-8", "replace").strip().splitlines()[-3:]
+                with contextlib.suppress(FileNotFoundError):
+                    out.unlink()
+                raise RuntimeError("Umsetzen auf neue Zeitachse fehlgeschlagen: " + (" | ".join(tail) or "unbekannt"))
+        except asyncio.CancelledError:
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(BaseException):
+                    await proc.wait()
+            with contextlib.suppress(FileNotFoundError):
+                out.unlink()
+            raise
+        dur = seg.duration
+        try:
+            probe = await self._ffprobe_json(out)
+            dur = float((probe.get("format") or {}).get("duration") or dur)
+        except Exception:
+            pass
+        info = dict(seg.info)
+        info["offset"] = round(new_offset, 2)
+        info["start_pts"] = round(new_offset, 2)
+        info["size"] = out.stat().st_size
+        info["duration"] = round(dur, 2)
+        with contextlib.suppress(FileNotFoundError):
+            src.unlink()
+        return Segment(
+            uid=seg.uid, info=info, ts_path=str(out), duration=dur,
+            next_offset=new_offset + dur + GAP,
+        )
+
     async def _apply_switch(self) -> None:
-        """Sanften Seitenwechsel abschließen (Publisher bleibt verbunden)."""
+        """Sanften Wechsel abschließen (Publisher bleibt verbunden)."""
         try:
             await asyncio.wait_for(self._switch_ack.wait(), timeout=8.0)
         except asyncio.TimeoutError:
-            log.warning("[%s] Seitenwechsel: Consumer hat nicht rechtzeitig bestätigt", self.name)
-        # Alle noch wartenden Segmente stammen von der alten Seite bzw. alten Zeitachse.
+            log.warning("[%s] Wechsel: Consumer hat nicht rechtzeitig bestätigt", self.name)
+        mode = self._switch_mode or "site"
+        target = self._switch_target
+        queued: list[Segment] = []
         while True:
             try:
-                seg = self.queue.get_nowait()
+                queued.append(self.queue.get_nowait())
             except asyncio.QueueEmpty:
                 break
-            self._discard_segment(seg)
+        keep: Segment | None = None
+        if mode == "video":
+            # Das älteste bereits vorbereitete echte Video ist das nächste Video –
+            # es wird auf die neue Zeitachse gesetzt und direkt weiterverwendet.
+            for idx, qseg in enumerate(queued):
+                if not qseg.info.get("system"):
+                    keep = queued.pop(idx)
+                    break
+        for qseg in queued:
+            self._drop_segment(qseg)
         self.pending_infos.clear()
-        target = self._switch_target
+        base = self._last_end_offset
+        if mode == "video":
+            new_seg: Segment | None = None
+            if keep is not None:
+                try:
+                    new_seg = await self._retime_segment(keep, base)
+                except asyncio.CancelledError:
+                    self._drop_segment(keep)
+                    raise
+                except Exception as exc:
+                    log.warning(
+                        "[%s] Nächstes Video: Umsetzen fehlgeschlagen (%s) – wird neu vorbereitet",
+                        self.name, exc,
+                    )
+                    self._drop_segment(keep)
+                    new_seg = None
+                else:
+                    self._pick_snapshots.pop(keep.uid, None)
+            # Verworfene Vorschau-Videos wieder in die Rotation aufnehmen.
+            self._restore_snapshots(self._drop_snaps)
+            self._drop_snaps = []
+            if new_seg is not None:
+                self.next_offset = new_seg.next_offset
+                self.queue.put_nowait(new_seg)
+                self.pending_infos.append(dict(new_seg.info))
+            else:
+                self.next_offset = base
+            self._switch_mode = None
+            self._switch_target = None
+            self.skip_event.clear()
+            self._switch_ack.clear()
+            self._switching = False
+            log.info("[%s] Nächstes Video ohne Stream-Neustart", self.name)
+            return
+        # Seitenwechsel
+        self._drop_snaps = []
+        self.next_offset = base
+        self._switch_mode = None
         self._switch_target = None
         if target:
             self.mix_site_id = target
@@ -641,6 +778,7 @@ class StreamWorker:
             if self.queue.full():
                 await self._sleep(0.15)
                 continue
+            prev_site, prev_count = self.mix_site_id, self.mix_videos_on_site
             try:
                 item = await self._pick_next()
             except asyncio.CancelledError:
@@ -648,10 +786,17 @@ class StreamWorker:
             except Exception as exc:
                 log.warning("[%s] Auswahl fehlgeschlagen: %s", self.name, exc)
                 item = None
+            if item is not None and self.kind == "mix":
+                self._pick_seq += 1
+                self._pick_snapshots[item.uid] = (self._pick_seq, prev_site, prev_count)
             if self.skip_event.is_set():
-                # Auswahl fiel mit dem Seitenwechsel zusammen: Video wieder freigeben.
-                if item is not None and not self.manager.preloader.give_back(item):
-                    self.scheduler.release(item.uid)
+                # Auswahl fiel mit dem Wechsel zusammen: Video wieder freigeben.
+                if item is not None:
+                    if not self.manager.preloader.give_back(item):
+                        self.scheduler.unpick(item.uid)
+                    snap = self._pick_snapshots.pop(item.uid, None)
+                    if snap is not None:
+                        self._drop_snaps.append(snap)
                 continue
             if item is None:
                 self.state["detail"] = "Warte auf Videos …"
@@ -681,20 +826,34 @@ class StreamWorker:
                     await asyncio.gather(prepare_task, skip_task, return_exceptions=True)
                 raise
             if skip_task in done:
-                # Seitenwechsel: laufende Vorbereitung abbrechen, nichts von der alten Seite senden.
+                # Wechsel: laufende Vorbereitung abbrechen, noch nicht gesendetes Video zurückgeben.
                 self._prepare_cancel.set()
                 if not prepare_task.done():
                     prepare_task.cancel()
                 with contextlib.suppress(BaseException):
                     await prepare_task
-                if prepare_task.done() and not prepare_task.cancelled():
-                    exc: BaseException | None = None
-                    with contextlib.suppress(BaseException):
-                        exc = prepare_task.exception()
-                    if exc is None:
-                        self._discard_segment(prepare_task.result())
+                if prepare_task.done():
+                    if prepare_task.cancelled():
+                        entry = self.manager.preloader.entries.get(item.uid)
+                        kept = entry is not None and not entry.claimed and entry.state in ("preparing", "ready")
+                        if kept:
+                            self.manager.preloader.give_back(item)
+                        else:
+                            self.scheduler.unpick(item.uid)
+                        snap = self._pick_snapshots.pop(item.uid, None)
+                        if snap is not None:
+                            self._drop_snaps.append(snap)
                     else:
-                        self.scheduler.release(item.uid)
+                        exc: BaseException | None = None
+                        with contextlib.suppress(BaseException):
+                            exc = prepare_task.exception()
+                        if exc is None:
+                            self._drop_segment(prepare_task.result())
+                        else:
+                            self.scheduler.unpick(item.uid)
+                            snap = self._pick_snapshots.pop(item.uid, None)
+                            if snap is not None:
+                                self._drop_snaps.append(snap)
                 self.held.discard(item.uid)
                 self._set_prefetch(None)
                 continue
@@ -715,13 +874,14 @@ class StreamWorker:
                 )
                 self.scheduler.mark_failed(item, msg)
                 self.held.discard(item.uid)
+                self._pick_snapshots.pop(item.uid, None)
                 self.state["failed_count"] += 1
                 self.state["last_error"] = msg
                 self._set_prefetch(None)
                 continue
             self._set_prefetch(None)
             if self.skip_event.is_set():
-                self._discard_segment(seg)
+                self._drop_segment(seg)
                 continue
             # Segment in die Warteschlange geben (mit Stop-/Wechsel-Prüfung)
             queued = False
@@ -735,7 +895,7 @@ class StreamWorker:
                 except asyncio.QueueFull:
                     await self._sleep(0.15)
             if not queued:
-                self._discard_segment(seg)
+                self._drop_segment(seg)
                 if self.skip_event.is_set() and not self.stop_event.is_set():
                     continue
                 return
@@ -749,6 +909,15 @@ class StreamWorker:
         if seg.uid:
             self.held.discard(seg.uid)
             self.scheduler.release(seg.uid)
+
+    def _drop_segment(self, seg: Segment) -> None:
+        """Nicht gesendetes Segment verwerfen und das Video wieder in die Rotation aufnehmen."""
+        self._discard_segment(seg)
+        if seg.uid and not seg.info.get("system"):
+            self.scheduler.unpick(seg.uid)
+            snap = self._pick_snapshots.pop(seg.uid, None)
+            if snap is not None:
+                self._drop_snaps.append(snap)
 
     async def _filler_loop(self) -> None:
         """Hält den RTSP-Stream am Leben: zeigt das Startbild in Schleife, solange
@@ -2154,6 +2323,18 @@ class WorkerManager:
                     MIX_STREAM, "mix", None, on_demand=mix_on_demand, start_site_id=next_id,
                 )
             return {"ok": True, "next_site_id": next_id, "next_site_name": next_site.get("name", next_id)}
+
+    async def skip_to_next_video(self) -> dict[str, Any]:
+        """Im Mix-Kanal das aktuelle Video überspringen (nächstes Video der Rotation, Stream bleibt verbunden)."""
+        async with self._lock:
+            worker = self.workers.get(MIX_STREAM)
+            mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
+            if mix_on_demand and (worker is None or not worker.is_running()):
+                return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht (On-Demand)."}
+            if worker is None or not worker.is_running():
+                return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
+            worker.request_next_video()
+            return {"ok": True, "seamless": True}
 
     async def skip_on_demand(self, path: str) -> bool:
         """Aktuelles Video eines laufenden On-Demand-Seitenkanals überspringen (Neustart)."""

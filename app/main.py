@@ -37,7 +37,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.5.4"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 
@@ -564,12 +564,20 @@ async def api_mix_next_site() -> dict[str, Any]:
     return res
 
 
+@app.post("/api/mix/next-video")
+async def api_mix_next_video() -> dict[str, Any]:
+    res = await app.state.manager.skip_to_next_video()
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("detail") or "Nächstes Video nicht möglich")
+    return res
+
+
 @app.post("/api/streams/{name}/skip")
 async def api_stream_skip(name: str) -> dict[str, Any]:
     if name == MIX_STREAM:
-        res = await app.state.manager.skip_to_next_site()
+        res = await app.state.manager.skip_to_next_video()
         if not res.get("ok"):
-            raise HTTPException(status_code=400, detail=res.get("detail") or "Seitenwechsel nicht möglich")
+            raise HTTPException(status_code=400, detail=res.get("detail") or "Nächstes Video nicht möglich")
         return res
     if not name.startswith(SITE_PATH_PREFIX):
         raise HTTPException(status_code=400, detail="Ungültiger Stream-Name")
