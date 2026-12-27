@@ -13,7 +13,8 @@ preloading, and logs.
 - **Per-site channels** at `rtsp://<host>:<rtsp-port>/site-<slug>`: start on demand when a client
   connects and stop automatically after a configurable grace period without viewers.
 - **Web UI** at `http://<host>:<web-port>/`: add, edit, remove, reorder, enable, and test sites;
-  choose sort orders and videos per site; view live status and logs.
+  choose sort orders and videos per site; view live status and logs. Available in German and
+  English via the flag switcher in the top bar (choice is stored in the browser).
 - **Background preload and pre-testing**: upcoming videos are resolved, downloaded, and
   validated in advance, so playback can start from a ready pool after a short remux.
 - **No preconfigured sites**: a fresh installation starts with an empty site list.

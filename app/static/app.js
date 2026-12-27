@@ -2,6 +2,547 @@
 (() => {
   'use strict';
 
+  const I18N = {
+    de: {
+      doc_title: 'tube2rtsp – Web-Videos als RTSP-Kanal',
+      format_label: 'Format',
+      brand_sub: 'Web-Videos als RTSP-Kanal für dein Homelab',
+      nav_logs: 'Logs',
+      btn_next_video_tip: 'Nächstes Video',
+      btn_repeat_tip: 'Wiederholen',
+      mix_eyebrow: 'Mix-Kanal',
+      mix_title: 'Ein Stream, alle Seiten',
+      mix_waiting: 'wartet …',
+      copy_url: 'URL kopieren',
+      mix_now: 'Läuft gerade',
+      mix_rotation: 'Rotation',
+      mix_up_next: 'Danach',
+      btn_next_site: '⏭ Nächste Seite',
+      btn_restart_mix: '↻ Mix neu starten',
+      btn_reload_lists: '⟳ Listen neu laden',
+      hint_passthrough: 'Pass-through: Video wird nicht neu kodiert, Ton auf einheitliche Lautheit normalisiert (AAC).',
+      sites_title: 'Seiten',
+      sites_sub: 'Reihenfolge = Rotation im Mix. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream (startet bei RTSP-Zugriff).',
+      btn_add_site: '+ Seite hinzufügen',
+      sites_loading: 'Lade Seiten …',
+      settings_eyebrow: 'Einstellungen',
+      settings_title: 'Wiedergabe & Playlist',
+      set_quality_label: 'Videoqualität',
+      set_quality_help: 'Gilt für Auflösungs-/Qualitätsauswahl der Quellen.',
+      set_refresh_label: 'Listen neu laden alle (Sekunden)',
+      set_refresh_help: 'Danach beginnt die Auswahl wieder oben in der gewählten Sortierung.',
+      set_history_label: 'Verlauf: zuletzt Gespieltes überspringen (pro Seite)',
+      set_history_help: 'So viele bereits gespielte Videos werden pro Seite nicht wiederholt.',
+      set_min_label: 'Mindestdauer der Videos (Minuten)',
+      set_min_help: 'Videos, die kürzer sind, werden bei der Auswahl übersprungen (0 = keine Mindestdauer).',
+      set_preload_label: 'Videos vorladen (gesamt)',
+      set_preload_help: 'So viele kommende Videos werden entlang der Mix-Rotation im Hintergrund geladen und getestet – auch für die nächste Seite rechtzeitig vor dem Seitenwechsel (0 = aus).',
+      set_ondemand_label: 'On-Demand-Seitenkanäle: Nachlauf ohne Zuschauer (Sekunden)',
+      set_ondemand_help: 'So lange laufen die On-Demand-Streams der einzelnen Seiten nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen. Der Mix-Kanal läuft dauerhaft live.',
+      chk_mix: 'Mix-Kanal aktiv (läuft dauerhaft live)',
+      chk_preload: 'Vorladen aktiv (Vorrat im Hintergrund aufbauen)',
+      chk_reencode: 'Unbekannte Video-Codecs notfalls zu H.264 wandeln',
+      rtsp_port_pre: 'Der RTSP-Port (',
+      rtsp_port_post: ') wird im Container/Template festgelegt.',
+      btn_save_settings: 'Einstellungen speichern',
+      logs_eyebrow: 'Diagnose',
+      logs_title: 'Logs',
+      log_level_title: 'Mindest-Level',
+      btn_logs_refresh: 'Aktualisieren',
+      logs_loading: 'Lade Logs …',
+      footer_note: 'Nur für Quellen nutzen, deren Nutzung/Weitergabe im eigenen Netzwerk erlaubt ist.',
+      modal_page: 'Seite',
+      modal_close: 'Schließen',
+      modal_test: 'Testen',
+      modal_cancel: 'Abbrechen',
+      modal_save: 'Speichern',
+      copy_not_possible: 'Kopieren nicht möglich',
+      copy_ok: 'In die Zwischenablage kopiert.',
+      copy_fail: 'Kopieren fehlgeschlagen: ',
+      conn_lost: 'Verbindung verloren',
+      prefetch_preparing: 'Wird vorbereitet …',
+      prefetch_loading: 'Lädt …',
+      mix_pill_stopped: 'gestoppt',
+      mix_pill_playing: 'läuft',
+      mix_pill_starting: 'startet …',
+      mix_pill_error: 'Fehler',
+      mix_pill_disabled: 'deaktiviert',
+      mix_pill_wait_publisher: 'wartet auf Publisher',
+      viewers_one: '1 Zuschauer',
+      viewers_many: '{n} Zuschauer',
+      next_site_tip_min: 'Mindestens zwei aktivierte Seiten nötig',
+      next_site_tip_stopped: 'Mix-Kanal läuft gerade nicht',
+      next_site_tip_ok: 'Sofort zur nächsten aktivierten Seite springen (Stream bleibt verbunden)',
+      meta_source: 'Quelle: {label}',
+      mix_prefetch_next: 'Nächstes wird vorbereitet: ',
+      mix_err_title: 'Stream-Fehler',
+      mix_err_unknown: 'Unbekannter Fehler',
+      mix_disabled_title: 'Mix-Kanal ist deaktiviert',
+      mix_disabled_detail: 'In den Einstellungen „Mix-Kanal aktiv“ einschalten.',
+      mix_stopped_title: 'Mix-Kanal ist gestoppt',
+      mix_stopped_detail: 'Wird automatisch neu gestartet …',
+      mix_loading_next: 'Lade nächstes Video …',
+      mix_starting: 'Starte Stream …',
+      cycle_no_sites: 'Keine Seiten angelegt.',
+      cycle_no_active: 'Keine aktive Seite – im Mix werden nur aktivierte Seiten verwendet.',
+      cycle_page: 'Seite {idx}/{total}: {name} · {v}/{limit} Videos',
+      cycle_switch_after: ' · Wechsel nach diesem Video',
+      pending_loading: '(lädt{pct})',
+      pending_preparing: 'wird vorbereitet{pct}: {site}{title}',
+      confirm_delete: 'Seite „{name}“ wirklich löschen? Der eigene RTSP-Kanal wird entfernt.',
+      toast_site_deleted: 'Seite „{name}“ gelöscht.',
+      toast_list_reloaded: 'Liste von „{name}“ wird neu geladen.',
+      toast_stream_stopped: 'Stream „{name}“ gestoppt.',
+      toast_skip_site: 'Nächstes Video – Stream „{name}“ startet neu, Zuschauer ggf. neu verbinden.',
+      toast_site_enabled: 'Seite aktiviert.',
+      toast_site_disabled: 'Seite deaktiviert.',
+      toast_sort_saved: 'Sortierung gespeichert – Liste wird neu geladen.',
+      toast_count_saved: 'Anzahl gespeichert.',
+      card_active_title: 'Aktiv – im Mix und eigener Kanal',
+      card_disabled_title: 'Deaktiviert',
+      card_enabled_aria: 'Aktiv',
+      card_move_up: 'Nach oben',
+      card_move_down: 'Nach unten',
+      card_sort_label: 'Sortierung',
+      card_count_label: 'Videos vor Seitenwechsel',
+      card_count_title: 'So viele Videos dieser Seite laufen im Mix, bevor zur nächsten Seite gewechselt wird.',
+      card_copy: 'Kopieren',
+      card_test: 'Testen',
+      card_refresh: 'Liste neu laden',
+      card_refresh_title: 'Liste dieser Seite neu laden (Verlauf bleibt erhalten)',
+      card_skip: '⏭ Nächstes Video',
+      card_skip_title: 'Aktuelles Video überspringen – dieser Stream startet neu, Zuschauer ggf. neu verbinden',
+      card_stop: 'Stream stoppen',
+      card_edit: 'Bearbeiten',
+      card_delete: 'Löschen',
+      adapter_note: 'Sortierungen und Video-Erkennung sind eingebaut; die Basis-URL ist i. d. R. unverändert.',
+      empty_sites_title: 'Noch keine Seiten',
+      empty_sites_text: 'Lege eine Seite an – als eigene HTML-Seite, per yt-dlp oder über einen eingebauten Adapter.',
+      stream_disabled: 'deaktiviert',
+      stream_idle: 'On-Demand – startet, sobald ein Client verbindet',
+      stream_starting: 'startet …',
+      stream_running_viewers: 'läuft · {readers}',
+      stream_running_no_viewers: 'läuft · keine Zuschauer',
+      stream_error: 'Fehler: {msg}',
+      stream_unknown: 'unbekannt',
+      stream_stopped: 'gestoppt',
+      site_no_active: 'Kein aktives Video',
+      site_disabled: 'Deaktiviert',
+      site_waiting_next: 'Warte auf nächstes Video …',
+      site_no_viewers: 'Kein Zuschauer verbunden',
+      parts_history: 'Verlauf: {n}',
+      parts_list_page: 'Liste: Seite {n}',
+      parts_queued: '{n} vorgemerkt',
+      parts_failed: 'Fehler: {n}',
+      parts_list_loaded: 'Liste geladen vor {n}s',
+      parts_preload: 'Vorrat: {n} bereit',
+      parts_preload_loading: ', lädt{pct}',
+      settings_saved: 'Einstellungen gespeichert.',
+      logs_empty: 'Keine Logzeilen.',
+      logs_failed: 'Logs konnten nicht geladen werden: ',
+      test_title: 'Test: {name}',
+      test_testing: 'Teste …',
+      test_running_badge: 'Test läuft …',
+      test_success: 'Test erfolgreich',
+      test_failed: 'Test fehlgeschlagen',
+      test_list_ok: 'Liste ok, Video-URL fehlgeschlagen',
+      test_page_count: '{n} Videos auf Seite 1',
+      video_url: 'Video-URL: {msg}',
+      first_video_url: 'Erste Video-URL ({label})',
+      standard: 'Standard',
+      impersonation_on: ' · Impersonation an',
+      quality_best: 'Beste verfügbare Qualität',
+      quality_1080: 'Max. 1080p',
+      quality_720: 'Max. 720p',
+      quality_480: 'Niedrig (≤480p / SD)',
+      form_template: 'Vorlage',
+      form_template_help: 'Vorlage wählt eine Startkonfiguration – danach ist alles frei anpassbar.',
+      form_custom_config: 'Eigene Konfiguration (nicht ändern)',
+      form_sorts_title: 'Sortierungen & Listen-URLs',
+      form_sorts_help: 'Platzhalter: {base} = Basis-URL, {page} = Seitennummer (ab 2). „Erste Seite“ optional, falls Seite 1 eine andere URL hat.',
+      btn_add_sort: '+ Sortierung',
+      form_items_title: 'Video-Elemente auf der Listenseite (CSS)',
+      field_item_selector: 'Video-Element *',
+      field_link_selector: 'Link darin',
+      field_link_attr: 'Link-Attribut',
+      field_title_selector: 'Titel (optional)',
+      field_duration_selector: 'Dauer (optional)',
+      form_resolve_title: 'Video-URL auflösen',
+      form_resolve_help: 'Auf der Videoseite: per Regex-Muster (schnell, Standard) oder über yt-dlp.',
+      radio_regex: 'Regex-Muster auf der Videoseite',
+      radio_ytdlp: 'yt-dlp verwenden',
+      form_patterns_help: 'Muster werden von oben nach unten probiert; je nach Videoqualität werden Hoch-/Niedrig-Muster bevorzugt.',
+      btn_add_pattern: '+ Muster',
+      form_patterns_empty: 'Noch keine Muster – „+ Muster“ hinzufügen.',
+      pattern_label_ph: 'Bezeichnung (z. B. High MP4)',
+      pattern_regex_ph: 'Regex mit Capture-Gruppe für die Video-URL, z. B. <source[^>]+src="([^"]+)">',
+      quality_high: 'Qualität: Hoch',
+      quality_low: 'Qualität: Niedrig',
+      remove_sort: 'Sortierung entfernen',
+      remove_pattern: 'Muster entfernen',
+      form_ytdlp_format: 'yt-dlp Format (optional)',
+      form_ytdlp_format_help: 'Leer = automatisch nach gewählter Videoqualität.',
+      placeholder_ytdlp_format: 'Standard nach Videoqualität',
+      form_impersonation: 'Browser-Impersonation (Chrome) verwenden – hilft bei Cloudflare-Schutz',
+      form_sort_title: 'Sortierung',
+      form_sort_default: 'Standard',
+      form_ytdlp_sorts_help: 'URLs, die yt-dlp als Playlist/Liste versteht. Platzhalter: {base}, {page}.',
+      form_format: 'Format (optional)',
+      form_format_ph: 'z. B. bestvideo*[height<=1080]+bestaudio/best',
+      field_sort_label: 'Bezeichnung (z. B. Beliebt)',
+      field_sort_key_title: 'Technischer Schlüssel (a-z, 0-9, -)',
+      field_sort_url_ph: 'Listen-URL ab Seite 2, z. B. {base}/page/{page}/?filter=popular',
+      field_sort_first_ph: 'Erste Seite (optional), z. B. {base}/?filter=popular',
+      form_name: 'Name *',
+      form_name_ph: 'z. B. Meine Seite',
+      form_slug: 'Slug (RTSP-Pfad)',
+      form_slug_ph: 'auto aus Name',
+      form_slug_help: 'RTSP-Pfad: <code>site-{slug}</code>',
+      form_adapter: 'Adapter-Typ',
+      form_base_url: 'Basis-URL',
+      form_count: 'Videos vor Seitenwechsel (Mix)',
+      form_count_help: 'Nur für den Mix; der eigene Seiten-Stream spielt nur diese Seite.',
+      form_active: 'Aktiv',
+      form_active_check: 'Im Mix &amp; als eigener Kanal',
+      form_base_help_builtin: 'Für diese Seite i. d. R. unverändert.',
+      form_base_help_other: 'Für relative Links, Referer-Header und Platzhalter {base}.',
+      modal_edit_title: 'Seite bearbeiten',
+      modal_add_title: 'Neue Seite hinzufügen',
+      btn_save: 'Speichern',
+      btn_create: 'Anlegen',
+      btn_close: 'Schließen',
+      modal_new_sort_label: 'Neue Sortierung',
+      modal_new_pattern_label: 'Muster {n}',
+      toast_settings_saved: 'Einstellungen gespeichert.',
+      toast_next_video: 'Nächstes Video – Stream bleibt verbunden.',
+      toast_repeat_on: 'Wiederholen eingeschaltet – aktuelles Video läuft in Schleife.',
+      toast_repeat_off: 'Wiederholen ausgeschaltet – Rotation läuft weiter.',
+      toast_next_site: 'Wechsle zu „{name}“ – Stream bleibt verbunden.',
+      next_site_fallback: 'nächste Seite',
+      toast_mix_restarted: 'Mix-Kanal wird neu gestartet – Zuschauer müssen sich ggf. neu verbinden.',
+      toast_lists_reloaded: 'Alle Listen werden neu geladen.',
+      presets_failed: 'Voreinstellungen konnten nicht geladen werden: ',
+      toast_please_name: 'Bitte einen Namen angeben.',
+      toast_base_url_invalid: 'Basis-URL muss mit http:// oder https:// beginnen.',
+      toast_site_saved: 'Seite gespeichert.',
+      toast_site_created: 'Seite angelegt.',
+      logs_level_title: 'Mindest-Level',
+    },
+    en: {
+      doc_title: 'tube2rtsp – web videos as an RTSP channel',
+      format_label: 'Format',
+      brand_sub: 'Web videos as an RTSP channel for your homelab',
+      nav_logs: 'Logs',
+      btn_next_video_tip: 'Next video',
+      btn_repeat_tip: 'Repeat',
+      mix_eyebrow: 'Mix channel',
+      mix_title: 'One stream, all sites',
+      mix_waiting: 'waiting …',
+      copy_url: 'Copy URL',
+      mix_now: 'Now playing',
+      mix_rotation: 'Rotation',
+      mix_up_next: 'Up next',
+      btn_next_site: '⏭ Next site',
+      btn_restart_mix: '↻ Restart mix',
+      btn_reload_lists: '⟳ Reload lists',
+      hint_passthrough: 'Pass-through: video is not re-encoded, audio is normalized to consistent loudness (AAC).',
+      sites_title: 'Sites',
+      sites_sub: 'Order = rotation in the mix. Every enabled site also gets its own on-demand stream (starts on RTSP access).',
+      btn_add_site: '+ Add site',
+      sites_loading: 'Loading sites …',
+      settings_eyebrow: 'Settings',
+      settings_title: 'Playback & playlist',
+      set_quality_label: 'Video quality',
+      set_quality_help: 'Controls resolution/quality selection of the sources.',
+      set_refresh_label: 'Reload lists every (seconds)',
+      set_refresh_help: 'Afterwards selection starts again at the top of the chosen sort order.',
+      set_history_label: 'History: skip recently played (per site)',
+      set_history_help: 'This many already played videos are not repeated per site.',
+      set_min_label: 'Minimum video duration (minutes)',
+      set_min_help: 'Videos shorter than this are skipped during selection (0 = no minimum).',
+      set_preload_label: 'Videos to preload (total)',
+      set_preload_help: 'This many upcoming videos are downloaded and tested along the mix rotation – including the next site ahead of a site switch (0 = off).',
+      set_ondemand_label: 'On-demand site channels: grace period without viewers (seconds)',
+      set_ondemand_help: 'How long per-site on-demand streams keep running after the last viewer disconnects before stopping. The mix channel runs permanently live.',
+      chk_mix: 'Mix channel enabled (runs permanently live)',
+      chk_preload: 'Preload enabled (build pool in the background)',
+      chk_reencode: 'Convert unknown video codecs to H.264 if needed',
+      rtsp_port_pre: 'The RTSP port (',
+      rtsp_port_post: ') is set in the container/template.',
+      btn_save_settings: 'Save settings',
+      logs_eyebrow: 'Diagnostics',
+      logs_title: 'Logs',
+      log_level_title: 'Minimum level',
+      btn_logs_refresh: 'Refresh',
+      logs_loading: 'Loading logs …',
+      footer_note: 'Only use sources whose use/sharing is permitted on your own network.',
+      modal_page: 'Site',
+      modal_close: 'Close',
+      modal_test: 'Test',
+      modal_cancel: 'Cancel',
+      modal_save: 'Save',
+      copy_not_possible: 'Copy not possible',
+      copy_ok: 'Copied to clipboard.',
+      copy_fail: 'Copy failed: ',
+      conn_lost: 'Connection lost',
+      prefetch_preparing: 'Preparing …',
+      prefetch_loading: 'Loading …',
+      mix_pill_stopped: 'stopped',
+      mix_pill_playing: 'running',
+      mix_pill_starting: 'starting …',
+      mix_pill_error: 'Error',
+      mix_pill_disabled: 'disabled',
+      mix_pill_wait_publisher: 'waiting for publisher',
+      viewers_one: '1 viewer',
+      viewers_many: '{n} viewers',
+      next_site_tip_min: 'At least two enabled sites required',
+      next_site_tip_stopped: 'Mix channel is not running',
+      next_site_tip_ok: 'Jump to the next enabled site immediately (stream stays connected)',
+      meta_source: 'Source: {label}',
+      mix_prefetch_next: 'Preparing next: ',
+      mix_err_title: 'Stream error',
+      mix_err_unknown: 'Unknown error',
+      mix_disabled_title: 'Mix channel is disabled',
+      mix_disabled_detail: 'Enable “Mix channel enabled” in the settings.',
+      mix_stopped_title: 'Mix channel is stopped',
+      mix_stopped_detail: 'Restarting automatically …',
+      mix_loading_next: 'Loading next video …',
+      mix_starting: 'Starting stream …',
+      cycle_no_sites: 'No sites configured.',
+      cycle_no_active: 'No active site – only enabled sites are used in the mix.',
+      cycle_page: 'Site {idx}/{total}: {name} · {v}/{limit} videos',
+      cycle_switch_after: ' · switch after this video',
+      pending_loading: '(loading{pct})',
+      pending_preparing: 'preparing{pct}: {site}{title}',
+      confirm_delete: 'Really delete site “{name}”? Its own RTSP channel will be removed.',
+      toast_site_deleted: 'Site “{name}” deleted.',
+      toast_list_reloaded: 'Reloading list of “{name}”.',
+      toast_stream_stopped: 'Stream “{name}” stopped.',
+      toast_skip_site: 'Next video – stream “{name}” restarts, viewers may need to reconnect.',
+      toast_site_enabled: 'Site enabled.',
+      toast_site_disabled: 'Site disabled.',
+      toast_sort_saved: 'Sort order saved – reloading list.',
+      toast_count_saved: 'Count saved.',
+      card_active_title: 'Enabled – in mix and own channel',
+      card_disabled_title: 'Disabled',
+      card_enabled_aria: 'Enabled',
+      card_move_up: 'Move up',
+      card_move_down: 'Move down',
+      card_sort_label: 'Sort order',
+      card_count_label: 'Videos before site switch',
+      card_count_title: 'How many videos of this site play in the mix before switching to the next site.',
+      card_copy: 'Copy',
+      card_test: 'Test',
+      card_refresh: 'Reload list',
+      card_refresh_title: 'Reload list of this site (history is kept)',
+      card_skip: '⏭ Next video',
+      card_skip_title: 'Skip current video – this stream restarts, viewers may need to reconnect',
+      card_stop: 'Stop stream',
+      card_edit: 'Edit',
+      card_delete: 'Delete',
+      adapter_note: 'Sort options and video detection are built in; the base URL usually stays unchanged.',
+      empty_sites_title: 'No sites yet',
+      empty_sites_text: 'Add a site – as a custom HTML site, via yt-dlp or with a built-in adapter.',
+      stream_disabled: 'disabled',
+      stream_idle: 'On-demand – starts when a client connects',
+      stream_starting: 'starting …',
+      stream_running_viewers: 'running · {readers}',
+      stream_running_no_viewers: 'running · no viewers',
+      stream_error: 'Error: {msg}',
+      stream_unknown: 'unknown',
+      stream_stopped: 'stopped',
+      site_no_active: 'No active video',
+      site_disabled: 'Disabled',
+      site_waiting_next: 'Waiting for next video …',
+      site_no_viewers: 'No viewers connected',
+      parts_history: 'History: {n}',
+      parts_list_page: 'List: page {n}',
+      parts_queued: '{n} queued',
+      parts_failed: 'Errors: {n}',
+      parts_list_loaded: 'List loaded {n}s ago',
+      parts_preload: 'Preload: {n} ready',
+      parts_preload_loading: ', loading{pct}',
+      settings_saved: 'Settings saved.',
+      logs_empty: 'No log entries.',
+      logs_failed: 'Could not load logs: ',
+      test_title: 'Test: {name}',
+      test_testing: 'Testing …',
+      test_running_badge: 'Test running …',
+      test_success: 'Test successful',
+      test_failed: 'Test failed',
+      test_list_ok: 'List OK, video URL failed',
+      test_page_count: '{n} videos on page 1',
+      video_url: 'Video URL: {msg}',
+      first_video_url: 'First video URL ({label})',
+      standard: 'Default',
+      impersonation_on: ' · impersonation on',
+      quality_best: 'Best available quality',
+      quality_1080: 'Max. 1080p',
+      quality_720: 'Max. 720p',
+      quality_480: 'Low (≤480p / SD)',
+      form_template: 'Template',
+      form_template_help: 'Template selects a starting configuration – everything can be adjusted afterwards.',
+      form_custom_config: 'Custom configuration (do not change)',
+      form_sorts_title: 'Sort orders & list URLs',
+      form_sorts_help: 'Placeholders: {base} = base URL, {page} = page number (from 2). “First page” optional if page 1 has a different URL.',
+      btn_add_sort: '+ Sort order',
+      form_items_title: 'Video elements on the list page (CSS)',
+      field_item_selector: 'Video element *',
+      field_link_selector: 'Link inside',
+      field_link_attr: 'Link attribute',
+      field_title_selector: 'Title (optional)',
+      field_duration_selector: 'Duration (optional)',
+      form_resolve_title: 'Resolve video URL',
+      form_resolve_help: 'On the video page: via regex pattern (fast, default) or via yt-dlp.',
+      radio_regex: 'Regex pattern on the video page',
+      radio_ytdlp: 'Use yt-dlp',
+      form_patterns_help: 'Patterns are tried from top to bottom; high/low patterns are preferred depending on video quality.',
+      btn_add_pattern: '+ Pattern',
+      form_patterns_empty: 'No patterns yet – add one with “+ Pattern”.',
+      pattern_label_ph: 'Label (e.g. High MP4)',
+      pattern_regex_ph: 'Regex with capture group for the video URL, e.g. <source[^>]+src="([^"]+)">',
+      quality_high: 'Quality: High',
+      quality_low: 'Quality: Low',
+      remove_sort: 'Remove sort order',
+      remove_pattern: 'Remove pattern',
+      form_ytdlp_format: 'yt-dlp format (optional)',
+      form_ytdlp_format_help: 'Empty = automatic according to selected video quality.',
+      placeholder_ytdlp_format: 'Default by video quality',
+      form_impersonation: 'Use browser impersonation (Chrome) – helps with Cloudflare protection',
+      form_sort_title: 'Sort order',
+      form_sort_default: 'Default',
+      form_ytdlp_sorts_help: 'URLs understood by yt-dlp as playlist/list. Placeholders: {base}, {page}.',
+      form_format: 'Format (optional)',
+      form_format_ph: 'e.g. bestvideo*[height<=1080]+bestaudio/best',
+      field_sort_label: 'Label (e.g. Popular)',
+      field_sort_key_title: 'Technical key (a-z, 0-9, -)',
+      field_sort_url_ph: 'List URL from page 2, e.g. {base}/page/{page}/?filter=popular',
+      field_sort_first_ph: 'First page (optional), e.g. {base}/?filter=popular',
+      form_name: 'Name *',
+      form_name_ph: 'e.g. My site',
+      form_slug: 'Slug (RTSP path)',
+      form_slug_ph: 'auto from name',
+      form_slug_help: 'RTSP path: <code>site-{slug}</code>',
+      form_adapter: 'Adapter type',
+      form_base_url: 'Base URL',
+      form_count: 'Videos before site switch (mix)',
+      form_count_help: 'Mix only; the site’s own stream plays this site only.',
+      form_active: 'Active',
+      form_active_check: 'In mix &amp; as own channel',
+      form_base_help_builtin: 'Usually unchanged for this site.',
+      form_base_help_other: 'For relative links, referer header and {base} placeholders.',
+      modal_edit_title: 'Edit site',
+      modal_add_title: 'Add new site',
+      btn_save: 'Save',
+      btn_create: 'Create',
+      btn_close: 'Close',
+      modal_new_sort_label: 'New sort order',
+      modal_new_pattern_label: 'Pattern {n}',
+      toast_settings_saved: 'Settings saved.',
+      toast_next_video: 'Next video – stream stays connected.',
+      toast_repeat_on: 'Repeat enabled – current video loops continuously.',
+      toast_repeat_off: 'Repeat disabled – rotation continues.',
+      toast_next_site: 'Switching to “{name}” – stream stays connected.',
+      next_site_fallback: 'next site',
+      toast_mix_restarted: 'Mix channel restarting – viewers may need to reconnect.',
+      toast_lists_reloaded: 'All lists are being reloaded.',
+      presets_failed: 'Could not load presets: ',
+      toast_please_name: 'Please enter a name.',
+      toast_base_url_invalid: 'Base URL must start with http:// or https://.',
+      toast_site_saved: 'Site saved.',
+      toast_site_created: 'Site created.',
+    },
+  };
+  const LANG_KEY = 'tube2rtsp_lang';
+  let LANG = 'de';
+  try {
+    const saved = localStorage.getItem(LANG_KEY);
+    if (saved === 'de' || saved === 'en') LANG = saved;
+  } catch (e) { /* ignore */ }
+  function t(key, vars) {
+    const table = I18N[LANG] || I18N.de;
+    let s = key in table ? table[key] : (key in I18N.de ? I18N.de[key] : key);
+    if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m));
+    return s;
+  }
+
+  const ADAPTER_DESC_EN = {
+    iamsissy: 'Built-in adapter for iamsissy.com: Popular, Most viewed, Newest, Longest.',
+    hypnotube: 'Built-in adapter for hypnotube.com: Popular, Top rated, Most discussed, Newest and Longest – overall, today, week, month or year.',
+    verytranny: 'Built-in adapter for verytranny.com: Popular, Newest.',
+    tgtube: 'Built-in adapter for tgtube.com: Popular, Newest, Top rated, Random. Note: TGTube is an aggregator linking to external sources (many paywalled) – unplayable entries are skipped automatically.',
+    xhamster: 'Built-in adapter for xhamster.com/shemale: Trending, Best (overall/daily/weekly/monthly), Most viewed, Newest, Most commented. Resolved via yt-dlp (H.264 preferred).',
+    eporner: 'Built-in adapter for eporner.com/cat/shemale: Popular, Top weekly/monthly, Most viewed, Longest. Resolved via yt-dlp (non-AV1 preferred).',
+    xvideos: 'Built-in adapter for de.xvideos.com/trans: trans video list with pagination, resolved via yt-dlp (HLS/MP4 up to selected quality).',
+    html: 'Any site using CSS selectors for the list and regex (or yt-dlp) for the video URL.',
+    ytdlp: 'List and resolution via yt-dlp – for sites supported by yt-dlp (including playlists/channels).',
+  };
+
+  function trLabel(label) {
+    if (LANG === 'de' || !label) return label;
+    let s = String(label);
+    const map = [
+      ['Beliebt – Monat (30 Tage)', 'Popular – month (30 days)'],
+      ['Beliebt – Woche (7 Tage)', 'Popular – week (7 days)'],
+      ['Beliebt – Heute (24 h)', 'Popular – today (24 h)'],
+      ['Beliebt – Jahr (365 Tage)', 'Popular – year (365 days)'],
+      ['Beliebt – Gesamt', 'Popular – all time'],
+      ['Beliebt (Popular)', 'Popular'],
+      ['Beliebt (Most viewed)', 'Popular (Most viewed)'],
+      ['Meistgesehen (Most viewed)', 'Most viewed'],
+      ['Meistgesehen (Most Viewed)', 'Most viewed'],
+      ['Neueste (Newest)', 'Newest'],
+      ['Neueste (Latest)', 'Newest (Latest)'],
+      ['Neueste (New videos)', 'Newest (New videos)'],
+      ['Neueste – Gesamt', 'Newest – all time'],
+      ['Neueste – Heute (24 h)', 'Newest – today (24 h)'],
+      ['Neueste – Woche (7 Tage)', 'Newest – week (7 days)'],
+      ['Neueste – Monat (30 Tage)', 'Newest – month (30 days)'],
+      ['Neueste – Jahr (365 Tage)', 'Newest – year (365 days)'],
+      ['Längste (Longest)', 'Longest'],
+      ['Längste – Monat (30 Tage)', 'Longest – month (30 days)'],
+      ['Längste – Woche (7 Tage)', 'Longest – week (7 days)'],
+      ['Längste – Jahr (365 Tage)', 'Longest – year (365 days)'],
+      ['Längste – Heute (24 h)', 'Longest – today (24 h)'],
+      ['Längste – Gesamt', 'Longest – all time'],
+      ['Top bewertet – Monat (30 Tage)', 'Top rated – month (30 days)'],
+      ['Top bewertet – Woche (7 Tage)', 'Top rated – week (7 days)'],
+      ['Top bewertet – Heute (24 h)', 'Top rated – today (24 h)'],
+      ['Top bewertet – Jahr (365 Tage)', 'Top rated – year (365 days)'],
+      ['Top bewertet – Gesamt', 'Top rated – all time'],
+      ['Top bewertet (Top rated videos)', 'Top rated (Top rated videos)'],
+      ['Meistdiskutiert – Monat (30 Tage)', 'Most discussed – month (30 days)'],
+      ['Meistdiskutiert – Woche (7 Tage)', 'Most discussed – week (7 days)'],
+      ['Meistdiskutiert – Heute (24 h)', 'Most discussed – today (24 h)'],
+      ['Meistdiskutiert – Jahr (365 Tage)', 'Most discussed – year (365 days)'],
+      ['Meistdiskutiert – Gesamt', 'Most discussed – all time'],
+      ['Trending (Startseite)', 'Trending (home)'],
+      ['Beste Bewertung (Best)', 'Best rated (Best)'],
+      ['Beste – Heute (Daily)', 'Best – today (daily)'],
+      ['Beste – Woche (Weekly)', 'Best – week (weekly)'],
+      ['Beste – Monat (Monthly)', 'Best – month (monthly)'],
+      ['Meistkommentiert (Most commented)', 'Most commented'],
+      ['Top – Woche (Weekly)', 'Top – week (weekly)'],
+      ['Top – Monat (Monthly)', 'Top – month (monthly)'],
+      ['Beliebt (Top)', 'Popular (Top)'],
+      ['Trans (Startseite)', 'Trans (home)'],
+      ['Zufällig (Random)', 'Random'],
+      ['Beliebt (Popular videos)', 'Popular (Popular videos)'],
+      ['Gesamt', 'All time'],
+      ['Heute (24 h)', 'Today (24 h)'],
+      ['Woche (7 Tage)', 'Week (7 days)'],
+      ['Monat (30 Tage)', 'Month (30 days)'],
+      ['Jahr (365 Tage)', 'Year (365 days)'],
+    ];
+    for (const [de, en] of map) if (s === de) return en;
+    s = s.replace(/^Beliebt/, 'Popular').replace(/^Neueste/, 'Newest').replace(/^Längste/, 'Longest')
+      .replace(/^Top bewertet/, 'Top rated').replace(/^Meistdiskutiert/, 'Most discussed')
+      .replace(/ – Gesamt/, ' – all time').replace(/ – Monat \(30 Tage\)/, ' – month (30 days)')
+      .replace(/ – Woche \(7 Tage\)/, ' – week (7 days)').replace(/ – Heute \(24 h\)/, ' – today (24 h)')
+      .replace(/ – Jahr \(365 Tage\)/, ' – year (365 days)');
+    return s;
+  }
+
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const deepCopy = (obj) => JSON.parse(JSON.stringify(obj ?? {}));
@@ -88,11 +629,11 @@
         let ok = false;
         try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
         document.body.removeChild(ta);
-        if (!ok) throw new Error('Kopieren nicht möglich');
+        if (!ok) throw new Error(t('copy_not_possible'));
       }
-      toast('In die Zwischenablage kopiert.');
+      toast(t('copy_ok'));
     } catch (e) {
-      toast('Kopieren fehlgeschlagen: ' + e.message, true);
+      toast(t('copy_fail') + e.message, true);
     }
   }
 
@@ -123,7 +664,7 @@
         S.offline = true;
         const pill = $('#mtx-pill');
         pill.className = 'pill pill-red';
-        pill.innerHTML = '<span class="dot"></span>Verbindung verloren';
+        pill.innerHTML = `<span class="dot"></span>${esc(t('conn_lost'))}`;
       }
     } finally {
       S.busy = false;
@@ -145,12 +686,33 @@
     if (ver) ver.textContent = st.version ? 'v' + st.version : '';
   }
 
+  function trBackend(detail) {
+    if (!detail) return '';
+    if (LANG === 'de') return detail;
+    let s = String(detail);
+    const map = [
+      ['Lädt herunter …', 'Downloading …'],
+      ['Löse Video-URL auf …', 'Resolving video URL …'],
+      ['Prüfe Video …', 'Checking video …'],
+      ['Lade mit yt-dlp …', 'Downloading with yt-dlp …'],
+      ['Warte auf vorab geladenes Video …', 'Waiting for preloaded video …'],
+      ['Warte auf Videos …', 'Waiting for videos …'],
+      ['Starte Stream …', 'Starting stream …'],
+      ['Startbild', 'Title card'],
+      ['Bereit', 'Ready'],
+    ];
+    for (const [de, en] of map) {
+      if (s.startsWith(de)) { s = en + s.slice(de.length); break; }
+    }
+    return s;
+  }
+
   function prefetchText(pf) {
     if (!pf) return '';
-    let t = pf.detail || 'Wird vorbereitet …';
-    if (pf.pct !== null && pf.pct !== undefined) t = `${pf.detail || 'Lädt …'} · ${pf.pct} %`;
-    if (pf.title) t += ` – ${pf.site_name ? pf.site_name + ': ' : ''}${pf.title}`;
-    return t;
+    let txt = trBackend(pf.detail) || t('prefetch_preparing');
+    if (pf.pct !== null && pf.pct !== undefined) txt = `${trBackend(pf.detail) || t('prefetch_loading')} · ${pf.pct} %`;
+    if (pf.title) txt += ` – ${pf.site_name ? pf.site_name + ': ' : ''}${pf.title}`;
+    return txt;
   }
 
   function renderMix() {
@@ -161,14 +723,15 @@
     const enabled = st.settings && st.settings.mix_enabled;
     const pill = $('#mix-status-pill');
     let pcls = 'pill-muted';
-    let ptext = 'gestoppt';
-    if (status === 'playing') { pcls = 'pill-green'; ptext = 'läuft'; }
-    else if (status === 'starting') { pcls = 'pill-amber'; ptext = 'startet …'; }
-    else if (status === 'error') { pcls = 'pill-red'; ptext = 'Fehler'; }
-    else if (status === 'disabled' || enabled === false) { pcls = 'pill-muted'; ptext = 'deaktiviert'; }
-    if (status === 'playing' && mt.live === false) { pcls = 'pill-amber'; ptext = 'wartet auf Publisher'; }
+    let ptext = t('mix_pill_stopped');
+    if (status === 'playing') { pcls = 'pill-green'; ptext = t('mix_pill_playing'); }
+    else if (status === 'starting') { pcls = 'pill-amber'; ptext = t('mix_pill_starting'); }
+    else if (status === 'error') { pcls = 'pill-red'; ptext = t('mix_pill_error'); }
+    else if (status === 'disabled' || enabled === false) { pcls = 'pill-muted'; ptext = t('mix_pill_disabled'); }
+    if (status === 'playing' && mt.live === false) { pcls = 'pill-amber'; ptext = t('mix_pill_wait_publisher'); }
     pill.className = 'pill ' + pcls;
-    pill.innerHTML = `<span class="dot"></span>${esc(ptext)}${(status === 'playing' && mt.readers) ? ` · ${mt.readers} Zuschauer` : ''}`;
+    const viewers = mt.readers === 1 ? t('viewers_one') : t('viewers_many', { n: mt.readers });
+    pill.innerHTML = `<span class="dot"></span>${esc(ptext)}${(status === 'playing' && mt.readers) ? ` · ${esc(viewers)}` : ''}`;
 
     const urlEl = $('#mix-url');
     urlEl.textContent = rtspUrl('mix');
@@ -177,7 +740,8 @@
     const nextVideoBtn = $('#btn-mix-next-video');
     if (nextVideoBtn) {
       nextVideoBtn.disabled = !(enabled !== false && mixRunning);
-      nextVideoBtn.dataset.tip = 'Nächstes Video';
+      nextVideoBtn.dataset.tip = t('btn_next_video_tip');
+      nextVideoBtn.setAttribute('aria-label', t('btn_next_video_tip'));
     }
     const repeatVideoBtn = $('#btn-mix-repeat-video');
     if (repeatVideoBtn) {
@@ -188,16 +752,16 @@
       repeatVideoBtn.classList.toggle('btn-primary', repeatOn);
       repeatVideoBtn.classList.toggle('is-active', repeatOn);
       repeatVideoBtn.setAttribute('aria-pressed', repeatOn ? 'true' : 'false');
-      repeatVideoBtn.dataset.tip = 'Wiederholen';
+      repeatVideoBtn.dataset.tip = t('btn_repeat_tip');
+      repeatVideoBtn.setAttribute('aria-label', t('btn_repeat_tip'));
     }
     const nextBtn = $('#btn-mix-next-site');
     if (nextBtn) {
       const enabledCount = (st.sites || []).filter((x) => x.enabled).length;
       nextBtn.disabled = !(enabled !== false && enabledCount > 1 && mixRunning);
       nextBtn.title = enabledCount < 2
-        ? 'Mindestens zwei aktivierte Seiten nötig'
-        : (!mixRunning ? 'Mix-Kanal läuft gerade nicht'
-          : 'Sofort zur nächsten aktivierten Seite springen (Stream bleibt verbunden)');
+        ? t('next_site_tip_min')
+        : (!mixRunning ? t('next_site_tip_stopped') : t('next_site_tip_ok'));
     }
     const restartBtn = $('#btn-mix-restart');
     if (restartBtn) {
@@ -226,7 +790,7 @@
       const meta = [];
       if (cur.width && cur.height) meta.push(`${cur.width}×${cur.height}`);
       if (cur.vcodec) meta.push(cur.vcodec + (cur.reencoded ? ' → H.264' : ''));
-      if (cur.label && !cur.system) meta.push(`Quelle: ${cur.label}`);
+      if (cur.label && !cur.system) meta.push(t('meta_source', { label: cur.label }));
       if (cur.size) meta.push(`${(cur.size / 1048576).toFixed(1)} MB`);
       metaEl.textContent = meta.join(' · ');
       bar.classList.remove('active');
@@ -242,8 +806,8 @@
       posEl.textContent = fmtDur(pos);
       durEl.textContent = fmtDur(dur);
       let det = '';
-      if (mt.prefetch) det = 'Nächstes wird vorbereitet: ' + prefetchText(mt.prefetch);
-      if (cur.system && mt.detail) det = mt.detail;
+      if (mt.prefetch) det = t('mix_prefetch_next') + prefetchText(mt.prefetch);
+      if (cur.system && mt.detail) det = trBackend(mt.detail);
       detailEl.textContent = det;
       detailEl.classList.remove('error');
     } else {
@@ -252,20 +816,20 @@
       badgeEl.classList.add('hidden');
       metaEl.textContent = '';
       if (status === 'error') {
-        titleEl.textContent = 'Stream-Fehler';
-        detailEl.textContent = mt.last_error || mt.detail || 'Unbekannter Fehler';
+        titleEl.textContent = t('mix_err_title');
+        detailEl.textContent = mt.last_error || trBackend(mt.detail) || t('mix_err_unknown');
         detailEl.classList.add('error');
       } else if (status === 'disabled' || enabled === false) {
-        titleEl.textContent = 'Mix-Kanal ist deaktiviert';
-        detailEl.textContent = 'In den Einstellungen „Mix-Kanal aktiv“ einschalten.';
+        titleEl.textContent = t('mix_disabled_title');
+        detailEl.textContent = t('mix_disabled_detail');
         detailEl.classList.remove('error');
       } else if (status === 'stopped') {
-        titleEl.textContent = 'Mix-Kanal ist gestoppt';
-        detailEl.textContent = 'Wird automatisch neu gestartet …';
+        titleEl.textContent = t('mix_stopped_title');
+        detailEl.textContent = t('mix_stopped_detail');
         detailEl.classList.remove('error');
       } else {
-        titleEl.textContent = pf ? 'Lade nächstes Video …' : (mt.detail || 'Starte Stream …');
-        detailEl.textContent = prefetchText(pf) || mt.detail || '';
+        titleEl.textContent = pf ? t('mix_loading_next') : (trBackend(mt.detail) || t('mix_starting'));
+        detailEl.textContent = prefetchText(pf) || trBackend(mt.detail) || '';
         detailEl.classList.remove('error');
       }
       titleEl.classList.add('loading');
@@ -278,14 +842,14 @@
     const cycleEl = $('#mix-cycle');
     const cyc = mt.cycle;
     if (!st.sites || st.sites.length === 0) {
-      cycleEl.innerHTML = '<div class="cycle-text">Keine Seiten angelegt.</div>';
+      cycleEl.innerHTML = `<div class="cycle-text">${esc(t('cycle_no_sites'))}</div>`;
     } else if (!cyc || !cyc.sites || !cyc.sites.length) {
-      cycleEl.innerHTML = '<div class="cycle-text">Keine aktive Seite – im Mix werden nur aktivierte Seiten verwendet.</div>';
+      cycleEl.innerHTML = `<div class="cycle-text">${esc(t('cycle_no_active'))}</div>`;
     } else {
       const chips = cyc.sites.map((s) => `<span class="cycle-chip ${s.id === cyc.current_site_id ? 'current' : ''}" title="${esc(s.name)}">${esc(s.name)}</span>`).join('');
       const idx = cyc.sites.findIndex((s) => s.id === cyc.current_site_id);
-      let txt = `Seite ${idx + 1}/${cyc.sites.length}: ${esc(cyc.current_site_name)} · ${cyc.videos_on_site}/${cyc.limit} Videos`;
-      if (cyc.videos_on_site >= cyc.limit) txt += ' · Wechsel nach diesem Video';
+      let txt = esc(t('cycle_page', { idx: idx + 1, total: cyc.sites.length, name: cyc.current_site_name, v: cyc.videos_on_site, limit: cyc.limit }));
+      if (cyc.videos_on_site >= cyc.limit) txt += esc(t('cycle_switch_after'));
       cycleEl.innerHTML = `<div class="cycle-chips">${chips}</div><div class="cycle-text">${txt}</div>`;
     }
 
@@ -297,14 +861,14 @@
       let state = '';
       if (p.state === 'preparing') {
         const pct = (p.pct !== null && p.pct !== undefined) ? ` ${p.pct} %` : ' …';
-        state = ` <span class="p-state">(lädt${pct})</span>`;
+        state = ` <span class="p-state">${esc(t('pending_loading', { pct }))}</span>`;
       }
       items.push(`<li><span class="p-site">${esc(p.site_name || '')}</span>${esc(p.title || '')}${state}</li>`);
     });
     if (!items.length && mt.prefetch && mt.prefetch.title) {
       const pf = mt.prefetch;
       const pct = (pf.pct !== null && pf.pct !== undefined) ? ` (${pf.pct} %)` : '';
-      items.push(`<li class="pending-prep">wird vorbereitet${pct}: ${esc(pf.site_name ? pf.site_name + ' – ' : '')}${esc(pf.title)}</li>`);
+      items.push(`<li class="pending-prep">${esc(t('pending_preparing', { pct, site: pf.site_name ? pf.site_name + ' – ' : '', title: pf.title }))}</li>`);
     }
     pendEl.innerHTML = items.length ? items.join('') : '<li class="muted">–</li>';
   }
@@ -324,7 +888,7 @@
   // ------------------------------------------------------------------ Seiten-Liste
   function siteCardHtml(s, idx, total) {
     const ad = (S.presets && S.presets.adapters && S.presets.adapters[s.adapter] && S.presets.adapters[s.adapter].label) || s.adapter;
-    const sortOpts = (s.sorts || []).map((o) => `<option value="${esc(o.key)}" ${o.key === s.sort ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+    const sortOpts = (s.sorts || []).map((o) => `<option value="${esc(o.key)}" ${o.key === s.sort ? 'selected' : ''}>${esc(trLabel(o.label))}</option>`).join('');
     const rtsp = rtspUrl(s.path);
     const on = !!s.enabled;
     return `
@@ -336,27 +900,27 @@
           <span class="badge gray">${esc(ad)}</span>
         </div>
         <div class="site-head-actions">
-          <label class="switch" title="${on ? 'Aktiv – im Mix und eigener Kanal' : 'Deaktiviert'}">
-            <input type="checkbox" data-change="enabled" ${on ? 'checked' : ''} aria-label="Aktiv">
+          <label class="switch" title="${esc(on ? t('card_active_title') : t('card_disabled_title'))}">
+            <input type="checkbox" data-change="enabled" ${on ? 'checked' : ''} aria-label="${esc(t('card_enabled_aria'))}">
             <span class="slider"></span>
           </label>
-          <button class="icon-btn" type="button" data-action="move-up" title="Nach oben" ${idx === 0 ? 'disabled' : ''}>↑</button>
-          <button class="icon-btn" type="button" data-action="move-down" title="Nach unten" ${idx === total - 1 ? 'disabled' : ''}>↓</button>
+          <button class="icon-btn" type="button" data-action="move-up" title="${esc(t('card_move_up'))}" ${idx === 0 ? 'disabled' : ''}>↑</button>
+          <button class="icon-btn" type="button" data-action="move-down" title="${esc(t('card_move_down'))}" ${idx === total - 1 ? 'disabled' : ''}>↓</button>
         </div>
       </div>
       <div class="site-url" title="${esc(s.base_url || '')}">${esc(s.base_url || '–')}</div>
       <div class="site-controls">
-        <label>Sortierung
+        <label>${esc(t('card_sort_label'))}
           <select data-change="sort">${sortOpts}</select>
         </label>
-        <label title="So viele Videos dieser Seite laufen im Mix, bevor zur nächsten Seite gewechselt wird.">Videos vor Seitenwechsel
+        <label title="${esc(t('card_count_title'))}">${esc(t('card_count_label'))}
           <input type="number" data-change="count" min="1" max="999" step="1" value="${esc(String(s.count_before_switch ?? 3))}">
         </label>
       </div>
       <div class="site-stream">
         <div class="url-row small">
           <code class="js-site-url">${esc(rtsp)}</code>
-          <button class="btn btn-small" type="button" data-copy-text="${esc(rtsp)}">Kopieren</button>
+          <button class="btn btn-small" type="button" data-copy-text="${esc(rtsp)}">${esc(t('card_copy'))}</button>
         </div>
         <div class="stream-line js-stream-line"><span class="dot"></span><span class="js-stream-text">…</span></div>
         <div class="js-site-now site-now empty">–</div>
@@ -365,13 +929,13 @@
         <div class="site-runtime js-runtime"></div>
       </div>
       <div class="site-actions">
-        <button class="btn" type="button" data-action="test">Testen</button>
-        <button class="btn" type="button" data-action="refresh" title="Liste dieser Seite neu laden (Verlauf bleibt erhalten)">Liste neu laden</button>
-        <button class="btn" type="button" data-action="skip" hidden title="Aktuelles Video überspringen – dieser Stream startet neu, Zuschauer ggf. neu verbinden">⏭ Nächstes Video</button>
-        <button class="btn btn-danger" type="button" data-action="stop" hidden>Stream stoppen</button>
+        <button class="btn" type="button" data-action="test">${esc(t('card_test'))}</button>
+        <button class="btn" type="button" data-action="refresh" title="${esc(t('card_refresh_title'))}">${esc(t('card_refresh'))}</button>
+        <button class="btn" type="button" data-action="skip" hidden title="${esc(t('card_skip_title'))}">${esc(t('card_skip'))}</button>
+        <button class="btn btn-danger" type="button" data-action="stop" hidden>${esc(t('card_stop'))}</button>
         <span class="spacer"></span>
-        <button class="btn" type="button" data-action="edit">Bearbeiten</button>
-        <button class="btn btn-danger" type="button" data-action="delete">Löschen</button>
+        <button class="btn" type="button" data-action="edit">${esc(t('card_edit'))}</button>
+        <button class="btn btn-danger" type="button" data-action="delete">${esc(t('card_delete'))}</button>
       </div>
     </article>`;
   }
@@ -383,8 +947,8 @@
     const sites = st.sites || [];
     if (!sites.length) {
       host.innerHTML = `<div class="card empty-state">
-        <h3>Noch keine Seiten</h3>
-        <p style="margin-top:6px">Lege eine Seite an – als eigene HTML-Seite, per yt-dlp oder über einen eingebauten Adapter.</p>
+        <h3>${esc(t('empty_sites_title'))}</h3>
+        <p style="margin-top:6px">${esc(t('empty_sites_text'))}</p>
       </div>`;
       return;
     }
@@ -394,13 +958,13 @@
   function siteStreamLine(stream, enabled) {
     const status = (stream && stream.status) || 'idle';
     const readers = (stream && stream.readers) || 0;
-    const rtxt = readers === 1 ? '1 Zuschauer' : `${readers} Zuschauer`;
-    if (!enabled || status === 'disabled') return { cls: '', text: 'deaktiviert' };
-    if (status === 'idle') return { cls: '', text: 'On-Demand – startet, sobald ein Client verbindet' };
-    if (status === 'starting') return { cls: 'starting', text: 'startet …' };
-    if (status === 'playing') return { cls: 'playing', text: readers > 0 ? `läuft · ${rtxt}` : 'läuft · keine Zuschauer' };
-    if (status === 'error') return { cls: 'error', text: 'Fehler: ' + ((stream && (stream.last_error || stream.detail)) || 'unbekannt') };
-    return { cls: '', text: 'gestoppt' };
+    const rtxt = readers === 1 ? t('viewers_one') : t('viewers_many', { n: readers });
+    if (!enabled || status === 'disabled') return { cls: '', text: t('stream_disabled') };
+    if (status === 'idle') return { cls: '', text: t('stream_idle') };
+    if (status === 'starting') return { cls: 'starting', text: t('stream_starting') };
+    if (status === 'playing') return { cls: 'playing', text: readers > 0 ? t('stream_running_viewers', { readers: rtxt }) : t('stream_running_no_viewers') };
+    if (status === 'error') return { cls: 'error', text: t('stream_error', { msg: (stream && (stream.last_error || stream.detail)) || t('stream_unknown') }) };
+    return { cls: '', text: t('stream_stopped') };
   }
 
   function updateSitesDynamic() {
@@ -443,14 +1007,14 @@
         posEl.textContent = fmtDur(pos);
         durEl.textContent = fmtDur(dur);
       } else {
-        let text = 'Kein aktives Video';
+        let text = t('site_no_active');
         const waiting = !!(stream.current && stream.current.system);
-        if (!s.enabled) text = 'Deaktiviert';
+        if (!s.enabled) text = t('site_disabled');
         else if (stream.prefetch) text = prefetchText(stream.prefetch);
-        else if (waiting) text = (stream.current.title || 'Warte auf nächstes Video …');
-        else if (stream.detail) text = stream.detail;
-        else if (stream.status === 'error' && stream.last_error) text = 'Fehler: ' + stream.last_error;
-        else if (stream.status === 'idle') text = 'Kein Zuschauer verbunden';
+        else if (waiting) text = trBackend(stream.current.title) || t('site_waiting_next');
+        else if (stream.detail) text = trBackend(stream.detail);
+        else if (stream.status === 'error' && stream.last_error) text = t('stream_error', { msg: stream.last_error });
+        else if (stream.status === 'idle') text = t('site_no_viewers');
         nowEl.textContent = text;
         nowEl.classList.add('empty');
         bar.style.width = '0%';
@@ -460,17 +1024,17 @@
       }
 
       const parts = [];
-      parts.push(`Verlauf: ${rt.history_count ?? 0}`);
-      parts.push(`Liste: Seite ${rt.next_page ?? 1}`);
-      parts.push(`${rt.queued ?? 0} vorgemerkt`);
-      if (rt.failed_count) parts.push(`Fehler: ${rt.failed_count}`);
-      if (rt.last_refresh_age !== null && rt.last_refresh_age !== undefined) parts.push(`Liste geladen vor ${rt.last_refresh_age}s`);
+      parts.push(t('parts_history', { n: rt.history_count ?? 0 }));
+      parts.push(t('parts_list_page', { n: rt.next_page ?? 1 }));
+      parts.push(t('parts_queued', { n: rt.queued ?? 0 }));
+      if (rt.failed_count) parts.push(t('parts_failed', { n: rt.failed_count }));
+      if (rt.last_refresh_age !== null && rt.last_refresh_age !== undefined) parts.push(t('parts_list_loaded', { n: rt.last_refresh_age }));
       const pl = s.preload || {};
       if (pl.enabled && ((pl.ready || 0) > 0 || (pl.preparing || 0) > 0)) {
-        let ptxt = `Vorrat: ${pl.ready || 0} bereit`;
+        let ptxt = t('parts_preload', { n: pl.ready || 0 });
         if (pl.preparing) {
           const pr = pl.progress;
-          ptxt += `, lädt${pr && pr.pct !== null && pr.pct !== undefined ? ' ' + pr.pct + ' %' : ' …'}`;
+          ptxt += t('parts_preload_loading', { pct: pr && pr.pct !== null && pr.pct !== undefined ? ' ' + pr.pct + ' %' : ' …' });
         }
         parts.push(ptxt);
       }
@@ -506,10 +1070,10 @@
     if (action === 'edit') { openEditModal(site); return; }
     if (action === 'test') { await testSite(site); return; }
     if (action === 'delete') {
-      if (!window.confirm(`Seite „${site.name}“ wirklich löschen? Der eigene RTSP-Kanal wird entfernt.`)) return;
+      if (!window.confirm(t('confirm_delete', { name: site.name }))) return;
       try {
         await api('/api/sites/' + encodeURIComponent(id), { method: 'DELETE' });
-        toast(`Seite „${site.name}“ gelöscht.`);
+        toast(t('toast_site_deleted', { name: site.name }));
         S.lastSitesSig = '';
         await refreshStatus();
       } catch (err) { toast(err.message, true); }
@@ -527,7 +1091,7 @@
     if (action === 'refresh') {
       try {
         await api(`/api/sites/${encodeURIComponent(id)}/refresh`, { method: 'POST' });
-        toast(`Liste von „${site.name}“ wird neu geladen.`);
+        toast(t('toast_list_reloaded', { name: site.name }));
         await refreshStatus();
       } catch (err) { toast(err.message, true); }
       return;
@@ -535,7 +1099,7 @@
     if (action === 'stop') {
       try {
         await api('/api/streams/' + encodeURIComponent(site.path) + '/stop', { method: 'POST' });
-        toast(`Stream „${site.name}“ gestoppt.`);
+        toast(t('toast_stream_stopped', { name: site.name }));
         await refreshStatus();
       } catch (err) { toast(err.message, true); }
       return;
@@ -543,7 +1107,7 @@
     if (action === 'skip') {
       try {
         await api('/api/streams/' + encodeURIComponent(site.path) + '/skip', { method: 'POST' });
-        toast(`Nächstes Video – Stream „${site.name}“ startet neu, Zuschauer ggf. neu verbinden.`);
+        toast(t('toast_skip_site', { name: site.name }));
         await refreshStatus();
       } catch (err) { toast(err.message, true); }
     }
@@ -557,15 +1121,15 @@
     const id = card.dataset.siteId;
     const kind = el.dataset.change;
     if (kind === 'enabled') {
-      await saveSite(id, { enabled: el.checked }, el.checked ? 'Seite aktiviert.' : 'Seite deaktiviert.');
+      await saveSite(id, { enabled: el.checked }, el.checked ? t('toast_site_enabled') : t('toast_site_disabled'));
     } else if (kind === 'sort') {
-      await saveSite(id, { sort: el.value }, 'Sortierung gespeichert – Liste wird neu geladen.');
+      await saveSite(id, { sort: el.value }, t('toast_sort_saved'));
     } else if (kind === 'count') {
       let n = parseInt(el.value, 10);
       if (!Number.isFinite(n)) n = 3;
       n = Math.max(1, Math.min(999, n));
       el.value = String(n);
-      await saveSite(id, { count_before_switch: n }, 'Anzahl gespeichert.');
+      await saveSite(id, { count_before_switch: n }, t('toast_count_saved'));
     }
   }
 
@@ -574,7 +1138,7 @@
     const settings = (S.status && S.status.settings) || {};
     const qualities = (S.presets && S.presets.qualities) || [];
     const sel = $('#set-quality');
-    sel.innerHTML = qualities.map((q) => `<option value="${esc(q.value)}" ${q.value === settings.video_quality ? 'selected' : ''}>${esc(q.label)}</option>`).join('');
+    sel.innerHTML = qualities.map((q) => `<option value="${esc(q.value)}" ${q.value === settings.video_quality ? 'selected' : ''}>${esc(t('quality_' + q.value) === 'quality_' + q.value ? q.label : t('quality_' + q.value))}</option>`).join('');
     $('#set-refresh').value = settings.refresh_interval ?? 600;
     $('#set-history').value = settings.history_size ?? 150;
     $('#set-min-duration').value = settings.min_video_minutes ?? 0;
@@ -601,7 +1165,7 @@
     };
     try {
       const res = await api('/api/settings', { method: 'PUT', body: JSON.stringify(body) });
-      toast('Einstellungen gespeichert.');
+      toast(t('settings_saved'));
       if (S.status) S.status.settings = res.settings;
       S.settingsPopulated = false;
       await refreshStatus();
@@ -616,7 +1180,7 @@
     S.logsSig = sig;
     const nearBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
     if (!logs.length) {
-      view.innerHTML = '<span class="log-empty">Keine Logzeilen.</span>';
+      view.innerHTML = `<span class="log-empty">${esc(t('logs_empty'))}</span>`;
     } else {
       view.innerHTML = logs.map((l) => `<span class="log-line ${esc(l.level)}"><span class="lt">${esc(l.time)}</span>  ${esc(l.level.padEnd(7))} ${esc(l.msg)}</span>`).join('');
     }
@@ -628,7 +1192,7 @@
       const res = await api('/api/logs?limit=250&level=' + encodeURIComponent(S.logLevel));
       renderLogs(res.logs || []);
     } catch (e) {
-      if (!quiet) $('#logs-view').textContent = 'Logs konnten nicht geladen werden: ' + e.message;
+      if (!quiet) $('#logs-view').textContent = t('logs_failed') + e.message;
     }
   }
 
@@ -642,7 +1206,7 @@
   }
 
   async function testSite(site) {
-    openResultModal(`Test: ${site.name}`, { ok: false, items: [], error: 'Teste …' });
+    openResultModal(t('test_title', { name: site.name }), { ok: false, items: [], error: t('test_testing') });
     try {
       const res = await api('/api/sites/test', { method: 'POST', body: JSON.stringify(site) });
       if (S.modal && S.modal.mode === 'result') { S.modal.result = res; renderModal(); }
@@ -655,18 +1219,18 @@
     if (!r) return '';
     const parts = [];
     if (r.pending) {
-      parts.push(`<div class="test-head"><span class="badge amber">Test läuft …</span></div>`);
+      parts.push(`<div class="test-head"><span class="badge amber">${esc(t('test_running_badge'))}</span></div>`);
     } else if (r.ok) {
-      parts.push(`<div class="test-head"><span class="badge green">Test erfolgreich</span>${r.total ? `<span class="meta">${r.total} Videos auf Seite 1</span>` : ''}</div>`);
+      parts.push(`<div class="test-head"><span class="badge green">${esc(t('test_success'))}</span>${r.total ? `<span class="meta">${esc(t('test_page_count', { n: r.total }))}</span>` : ''}</div>`);
     } else if (r.resolve_error && r.items && r.items.length) {
-      parts.push(`<div class="test-head"><span class="badge amber">Liste ok, Video-URL fehlgeschlagen</span><span class="meta">${r.total || r.items.length} Videos auf Seite 1</span></div>`);
+      parts.push(`<div class="test-head"><span class="badge amber">${esc(t('test_list_ok'))}</span><span class="meta">${esc(t('test_page_count', { n: r.total || r.items.length }))}</span></div>`);
     } else {
-      parts.push(`<div class="test-head"><span class="badge red">Test fehlgeschlagen</span></div>`);
+      parts.push(`<div class="test-head"><span class="badge red">${esc(t('test_failed'))}</span></div>`);
     }
     if (r.error) parts.push(`<div class="test-err">${esc(r.error)}</div>`);
-    if (r.resolve_error) parts.push(`<div class="test-err">Video-URL: ${esc(r.resolve_error)}</div>`);
+    if (r.resolve_error) parts.push(`<div class="test-err">${esc(t('video_url', { msg: r.resolve_error }))}</div>`);
     if (r.resolved) {
-      parts.push(`<div><span class="label">Erste Video-URL (${esc(r.resolved.label || r.resolved.mode)})</span><div class="test-url">${esc(r.resolved.url)}</div>${r.resolved.mode === 'ytdlp' ? `<div class="meta">yt-dlp · Format: ${esc(r.resolved.format || 'Standard')}${r.resolved.impersonate ? ' · Impersonation an' : ''}</div>` : ''}</div>`);
+      parts.push(`<div><span class="label">${esc(t('first_video_url', { label: r.resolved.label || r.resolved.mode }))}</span><div class="test-url">${esc(r.resolved.url)}</div>${r.resolved.mode === 'ytdlp' ? `<div class="meta">yt-dlp · ${esc(t('format_label'))}: ${esc(r.resolved.format || t('standard'))}${r.resolved.impersonate ? esc(t('impersonation_on')) : ''}</div>` : ''}</div>`);
     }
     if (r.items && r.items.length) {
       parts.push(`<ol class="test-list">${r.items.slice(0, 8).map((it) => `<li>${esc(it.title)}${it.duration ? `<span class="t-dur">${esc(it.duration)}</span>` : ''}</li>`).join('')}</ol>`);
@@ -733,7 +1297,7 @@
       applyHtmlTemplate(m, 'wptube');
     } else if (adapter === 'ytdlp') {
       m.config = {
-        sorts: [{ key: 'default', label: 'Standard', url: '{base}/page/{page}/', first_url: '{base}/' }],
+        sorts: [{ key: 'default', label: t('form_sort_default'), url: '{base}/page/{page}/', first_url: '{base}/' }],
         format: '', impersonate: '',
       };
       m.sortIndex = 0;
@@ -773,29 +1337,29 @@
     return sorts.map((s, i) => `
       <div class="row-card">
         <div class="row-top">
-          <input class="grow" data-sort-index="${i}" data-sort-field="label" placeholder="Bezeichnung (z. B. Beliebt)" value="${esc(s.label || '')}">
-          <input class="w-key" data-sort-index="${i}" data-sort-field="key" placeholder="key" title="Technischer Schlüssel (a-z, 0-9, -)" value="${esc(s.key || '')}">
-          <button class="icon-btn row-remove" type="button" data-maction="remove-sort" data-index="${i}" title="Sortierung entfernen" ${sorts.length <= 1 ? 'disabled' : ''}>✕</button>
+          <input class="grow" data-sort-index="${i}" data-sort-field="label" placeholder="${esc(t('field_sort_label'))}" value="${esc(s.label || '')}">
+          <input class="w-key" data-sort-index="${i}" data-sort-field="key" placeholder="key" title="${esc(t('field_sort_key_title'))}" value="${esc(s.key || '')}">
+          <button class="icon-btn row-remove" type="button" data-maction="remove-sort" data-index="${i}" title="${esc(t('remove_sort'))}" ${sorts.length <= 1 ? 'disabled' : ''}>✕</button>
         </div>
-        <input data-sort-index="${i}" data-sort-field="url" placeholder="Listen-URL ab Seite 2, z. B. {base}/page/{page}/?filter=popular" value="${esc(s.url || '')}">
-        <input data-sort-index="${i}" data-sort-field="first_url" placeholder="Erste Seite (optional), z. B. {base}/?filter=popular" value="${esc(s.first_url || '')}">
+        <input data-sort-index="${i}" data-sort-field="url" placeholder="${esc(t('field_sort_url_ph'))}" value="${esc(s.url || '')}">
+        <input data-sort-index="${i}" data-sort-field="first_url" placeholder="${esc(t('field_sort_first_ph'))}" value="${esc(s.first_url || '')}">
       </div>`).join('');
   }
 
   function patternRowsHtml(m) {
     const pats = m.config.patterns || [];
-    if (!pats.length) return '<div class="muted" style="font-size:.8rem">Noch keine Muster – „+ Muster“ hinzufügen.</div>';
+    if (!pats.length) return `<div class="muted" style="font-size:.8rem">${esc(t('form_patterns_empty'))}</div>`;
     return pats.map((p, i) => `
       <div class="row-card">
         <div class="row-top">
-          <input class="grow" data-pattern-index="${i}" data-pattern-field="label" placeholder="Bezeichnung (z. B. High MP4)" value="${esc(p.label || '')}">
+          <input class="grow" data-pattern-index="${i}" data-pattern-field="label" placeholder="${esc(t('pattern_label_ph'))}" value="${esc(p.label || '')}">
           <select class="w-q" data-pattern-index="${i}" data-pattern-field="quality">
-            <option value="high" ${p.quality !== 'low' ? 'selected' : ''}>Qualität: Hoch</option>
-            <option value="low" ${p.quality === 'low' ? 'selected' : ''}>Qualität: Niedrig</option>
+            <option value="high" ${p.quality !== 'low' ? 'selected' : ''}>${esc(t('quality_high'))}</option>
+            <option value="low" ${p.quality === 'low' ? 'selected' : ''}>${esc(t('quality_low'))}</option>
           </select>
-          <button class="icon-btn row-remove" type="button" data-maction="remove-pattern" data-index="${i}" title="Muster entfernen">✕</button>
+          <button class="icon-btn row-remove" type="button" data-maction="remove-pattern" data-index="${i}" title="${esc(t('remove_pattern'))}">✕</button>
         </div>
-        <textarea data-pattern-index="${i}" data-pattern-field="regex" placeholder="Regex mit Capture-Gruppe für die Video-URL, z. B. &lt;source[^&gt;]+src=&quot;([^&quot;]+)&quot;&gt;">${esc(p.regex || '')}</textarea>
+        <textarea data-pattern-index="${i}" data-pattern-field="regex" placeholder="${esc(t('pattern_regex_ph'))}">${esc(p.regex || '')}</textarea>
       </div>`).join('');
   }
 
@@ -806,12 +1370,12 @@
     const isBuiltin = !!adapterInfo.builtin;
     let sortField;
     if (isBuiltin) {
-      const opts = (adapterInfo.sorts || []).map((s) => `<option value="${esc(s.key)}" ${s.key === m.sort ? 'selected' : ''}>${esc(s.label)}</option>`).join('');
-      sortField = mField('Sortierung', `<select data-mfield="sort">${opts}</select>`);
+      const opts = (adapterInfo.sorts || []).map((s) => `<option value="${esc(s.key)}" ${s.key === m.sort ? 'selected' : ''}>${esc(trLabel(s.label))}</option>`).join('');
+      sortField = mField(t('form_sort_title'), `<select data-mfield="sort">${opts}</select>`);
     } else {
       const sorts = conf.sorts || [];
-      const opts = sorts.map((s, i) => `<option value="${i}" ${i === m.sortIndex ? 'selected' : ''}>${esc(s.label || s.key || ('Sortierung ' + (i + 1)))}</option>`).join('');
-      sortField = mField('Sortierung', `<select data-mfield="sortIndex">${opts}</select>`);
+      const opts = sorts.map((s, i) => `<option value="${i}" ${i === m.sortIndex ? 'selected' : ''}>${esc(s.label || s.key || (t('form_sort_title') + ' ' + (i + 1)))}</option>`).join('');
+      sortField = mField(t('form_sort_title'), `<select data-mfield="sortIndex">${opts}</select>`);
     }
 
     let adapterFields = '';
@@ -820,89 +1384,87 @@
         <div class="subcard">
           <div class="subcard-head"><div>
             <h4>${esc(adapterInfo.label || m.adapter)}</h4>
-            <div class="sub">${esc(adapterInfo.description || '')}</div>
+            <div class="sub">${esc(LANG === 'en' ? (ADAPTER_DESC_EN[m.adapter] || adapterInfo.description || '') : (adapterInfo.description || ''))}</div>
           </div></div>
-          <div class="sub">Sortierungen und Video-Erkennung sind eingebaut; die Basis-URL ist i. d. R. unverändert.</div>
+          <div class="sub">${esc(t('adapter_note'))}</div>
         </div>`;
     } else if (m.adapter === 'html') {
       const tpls = (S.presets && S.presets.html_templates) || {};
-      const tplOpts = ['<option value="custom">Eigene Konfiguration (nicht ändern)</option>']
-        .concat(Object.entries(tpls).map(([k, t]) => `<option value="${esc(k)}" ${m.templateKey === k ? 'selected' : ''}>${esc(t.title)}</option>`)).join('');
+      const tplOpts = [`<option value="custom">${esc(t('form_custom_config'))}</option>`]
+        .concat(Object.entries(tpls).map(([k, tpl]) => `<option value="${esc(k)}" ${m.templateKey === k ? 'selected' : ''}>${esc(tpl.title)}</option>`)).join('');
       const rt = conf.resolve_type === 'ytdlp' ? 'ytdlp' : 'regex';
       adapterFields = `
         <div class="subcard">
-          <div class="subcard-head"><div><h4>Vorlage</h4><div class="sub">Vorlage wählt eine Startkonfiguration – danach ist alles frei anpassbar.</div></div></div>
+          <div class="subcard-head"><div><h4>${esc(t('form_template'))}</h4><div class="sub">${esc(t('form_template_help'))}</div></div></div>
           <div class="template-row"><select data-mfield="templateKey">${tplOpts}</select></div>
         </div>
         <div class="subcard">
           <div class="subcard-head">
-            <div><h4>Sortierungen &amp; Listen-URLs</h4><div class="sub">Platzhalter: <code>{base}</code> = Basis-URL, <code>{page}</code> = Seitennummer (ab 2). „Erste Seite“ optional, falls Seite 1 eine andere URL hat.</div></div>
-            <button class="btn btn-small" type="button" data-maction="add-sort">+ Sortierung</button>
+            <div><h4>${esc(t('form_sorts_title'))}</h4><div class="sub">${esc(t('form_sorts_help'))}</div></div>
+            <button class="btn btn-small" type="button" data-maction="add-sort">${esc(t('btn_add_sort'))}</button>
           </div>
           <div class="rows">${sortRowsHtml(m)}</div>
         </div>
         <div class="subcard">
-          <div class="subcard-head"><div><h4>Video-Elemente auf der Listenseite (CSS)</h4></div></div>
+          <div class="subcard-head"><div><h4>${esc(t('form_items_title'))}</h4></div></div>
           <div class="form-row">
-            ${mField('Video-Element *', `<input data-mfield="item_selector" value="${esc(conf.item_selector || '')}" placeholder="div.video-block">`)}
-            ${mField('Link darin', `<input data-mfield="link_selector" value="${esc(conf.link_selector || '')}" placeholder="a.thumb">`)}
-            ${mField('Link-Attribut', `<input data-mfield="link_attr" value="${esc(conf.link_attr || 'href')}" placeholder="href">`)}
-            ${mField('Titel (optional)', `<input data-mfield="title_selector" value="${esc(conf.title_selector || '')}" placeholder="span.title">`)}
-            ${mField('Dauer (optional)', `<input data-mfield="duration_selector" value="${esc(conf.duration_selector || '')}" placeholder="span.duration">`)}
+            ${mField(t('field_item_selector'), `<input data-mfield="item_selector" value="${esc(conf.item_selector || '')}" placeholder="div.video-block">`)}
+            ${mField(t('field_link_selector'), `<input data-mfield="link_selector" value="${esc(conf.link_selector || '')}" placeholder="a.thumb">`)}
+            ${mField(t('field_link_attr'), `<input data-mfield="link_attr" value="${esc(conf.link_attr || 'href')}" placeholder="href">`)}
+            ${mField(t('field_title_selector'), `<input data-mfield="title_selector" value="${esc(conf.title_selector || '')}" placeholder="span.title">`)}
+            ${mField(t('field_duration_selector'), `<input data-mfield="duration_selector" value="${esc(conf.duration_selector || '')}" placeholder="span.duration">`)}
           </div>
         </div>
         <div class="subcard">
-          <div class="subcard-head"><div><h4>Video-URL auflösen</h4><div class="sub">Auf der Videoseite: per Regex-Muster (schnell, Standard) oder über yt-dlp.</div></div></div>
+          <div class="subcard-head"><div><h4>${esc(t('form_resolve_title'))}</h4><div class="sub">${esc(t('form_resolve_help'))}</div></div></div>
           <div class="radio-row">
-            <label><input type="radio" name="resolve_type" value="regex" data-mradio="resolve_type" ${rt === 'regex' ? 'checked' : ''}> Regex-Muster auf der Videoseite</label>
-            <label><input type="radio" name="resolve_type" value="ytdlp" data-mradio="resolve_type" ${rt === 'ytdlp' ? 'checked' : ''}> yt-dlp verwenden</label>
+            <label><input type="radio" name="resolve_type" value="regex" data-mradio="resolve_type" ${rt === 'regex' ? 'checked' : ''}> ${esc(t('radio_regex'))}</label>
+            <label><input type="radio" name="resolve_type" value="ytdlp" data-mradio="resolve_type" ${rt === 'ytdlp' ? 'checked' : ''}> ${esc(t('radio_ytdlp'))}</label>
           </div>
           ${rt === 'regex' ? `
             <div class="subcard-head" style="margin-top:4px">
-              <div class="sub">Muster werden von oben nach unten probiert; je nach Videoqualität werden Hoch-/Niedrig-Muster bevorzugt.</div>
-              <button class="btn btn-small" type="button" data-maction="add-pattern">+ Muster</button>
+              <div class="sub">${esc(t('form_patterns_help'))}</div>
+              <button class="btn btn-small" type="button" data-maction="add-pattern">${esc(t('btn_add_pattern'))}</button>
             </div>
             <div class="rows">${patternRowsHtml(m)}</div>` : `
             <div class="form-row">
-              ${mField('yt-dlp Format (optional)', `<input data-mfield="ytdlp_format" value="${esc(conf.ytdlp_format || '')}" placeholder="Standard nach Videoqualität">`, 'Leer = automatisch nach gewählter Videoqualität.')}
+              ${mField(t('form_ytdlp_format'), `<input data-mfield="ytdlp_format" value="${esc(conf.ytdlp_format || '')}" placeholder="${esc(t('placeholder_ytdlp_format'))}">`, esc(t('form_ytdlp_format_help')))}
             </div>
-            <label class="check"><input type="checkbox" data-mfield="ytdlp_impersonate" ${conf.ytdlp_impersonate ? 'checked' : ''}> <span>Browser-Impersonation (Chrome) verwenden – hilft bei Cloudflare-Schutz</span></label>`}
+            <label class="check"><input type="checkbox" data-mfield="ytdlp_impersonate" ${conf.ytdlp_impersonate ? 'checked' : ''}> <span>${esc(t('form_impersonation'))}</span></label>`}
         </div>`;
     } else if (m.adapter === 'ytdlp') {
       adapterFields = `
         <div class="subcard">
           <div class="subcard-head">
-            <div><h4>Sortierungen &amp; Listen-URLs</h4><div class="sub">URLs, die yt-dlp als Playlist/Liste versteht. Platzhalter: <code>{base}</code>, <code>{page}</code>.</div></div>
-            <button class="btn btn-small" type="button" data-maction="add-sort">+ Sortierung</button>
+            <div><h4>${esc(t('form_sorts_title'))}</h4><div class="sub">${esc(t('form_ytdlp_sorts_help'))}</div></div>
+            <button class="btn btn-small" type="button" data-maction="add-sort">${esc(t('btn_add_sort'))}</button>
           </div>
           <div class="rows">${sortRowsHtml(m)}</div>
         </div>
         <div class="subcard">
           <div class="subcard-head"><div><h4>yt-dlp</h4></div></div>
           <div class="form-row">
-            ${mField('Format (optional)', `<input data-mfield="format" value="${esc(conf.format || '')}" placeholder="z. B. bestvideo*[height<=1080]+bestaudio/best">`, 'Leer = automatisch nach gewählter Videoqualität.')}
+            ${mField(t('form_format'), `<input data-mfield="format" value="${esc(conf.format || '')}" placeholder="${esc(t('form_format_ph'))}">`, esc(t('form_ytdlp_format_help')))}
           </div>
-          <label class="check"><input type="checkbox" data-mfield="impersonate" ${conf.impersonate ? 'checked' : ''}> <span>Browser-Impersonation (Chrome) verwenden – hilft bei Cloudflare-Schutz</span></label>
+          <label class="check"><input type="checkbox" data-mfield="impersonate" ${conf.impersonate ? 'checked' : ''}> <span>${esc(t('form_impersonation'))}</span></label>
         </div>`;
     }
 
     const basePlaceholder = isBuiltin ? (adapterInfo.base_url || 'https://…') : 'https://example.com';
-    const baseHelp = isBuiltin
-      ? 'Für diese Seite i. d. R. unverändert.'
-      : 'Für relative Links, Referer-Header und Platzhalter {base}.';
+    const baseHelp = isBuiltin ? t('form_base_help_builtin') : t('form_base_help_other');
     return `
       <div class="form-row">
-        ${mField('Name *', `<input data-mfield="name" value="${esc(m.name || '')}" placeholder="z. B. Meine Seite" maxlength="80">`)}
-        ${mField('Slug (RTSP-Pfad)', `<input data-mfield="slug" value="${esc(m.slug || '')}" placeholder="auto aus Name" maxlength="31">`, `RTSP-Pfad: <code>site-${esc(m.slug || '…')}</code>`)}
+        ${mField(t('form_name'), `<input data-mfield="name" value="${esc(m.name || '')}" placeholder="${esc(t('form_name_ph'))}" maxlength="80">`)}
+        ${mField(t('form_slug'), `<input data-mfield="slug" value="${esc(m.slug || '')}" placeholder="${esc(t('form_slug_ph'))}" maxlength="31">`, t('form_slug_help', { slug: esc(`site-${m.slug || '…'}`) }))}
       </div>
       <div class="form-row">
-        ${mField('Adapter-Typ', `<select data-mfield="adapter">${adapterOptionsHtml(m.adapter)}</select>`)}
-        ${mField('Basis-URL', `<input data-mfield="base_url" value="${esc(m.base_url || '')}" placeholder="${basePlaceholder}">`, baseHelp)}
+        ${mField(t('form_adapter'), `<select data-mfield="adapter">${adapterOptionsHtml(m.adapter)}</select>`)}
+        ${mField(t('form_base_url'), `<input data-mfield="base_url" value="${esc(m.base_url || '')}" placeholder="${basePlaceholder}">`, baseHelp)}
       </div>
       <div class="form-row three">
         ${sortField}
-        ${mField('Videos vor Seitenwechsel (Mix)', `<input type="number" data-mfield="count_before_switch" min="1" max="999" value="${esc(String(m.count_before_switch ?? 3))}">`, 'Nur für den Mix; der eigene Seiten-Stream spielt nur diese Seite.')}
-        <div class="field"><span>Aktiv</span><label class="check" style="padding-top:6px"><input type="checkbox" data-mfield="enabled" ${m.enabled ? 'checked' : ''}> <span>Im Mix &amp; als eigener Kanal</span></label></div>
+        ${mField(t('form_count'), `<input type="number" data-mfield="count_before_switch" min="1" max="999" value="${esc(String(m.count_before_switch ?? 3))}">`, t('form_count_help'))}
+        <div class="field"><span>${esc(t('form_active'))}</span><label class="check" style="padding-top:6px"><input type="checkbox" data-mfield="enabled" ${m.enabled ? 'checked' : ''}> <span>${t('form_active_check')}</span></label></div>
       </div>
       ${adapterFields}
       <div class="test-box ${m.testResult ? 'show' : ''}">${renderTestResult(m.testResult)}</div>`;
@@ -918,17 +1480,17 @@
     const saveBtn = $('#modal-save');
     const scrollTop = bodyEl.scrollTop;
     if (m.mode === 'result') {
-      titleEl.textContent = m.title || 'Test';
+      titleEl.textContent = m.title || t('modal_test');
       bodyEl.innerHTML = `<div class="test-box show" style="max-height:none">${renderTestResult(m.result)}</div>`;
       testBtn.classList.add('hidden');
-      saveBtn.textContent = 'Schließen';
+      saveBtn.textContent = t('btn_close');
       saveBtn.dataset.mode = 'result';
     } else {
-      titleEl.textContent = m.mode === 'edit' ? 'Seite bearbeiten' : 'Neue Seite hinzufügen';
+      titleEl.textContent = m.mode === 'edit' ? t('modal_edit_title') : t('modal_add_title');
       bodyEl.innerHTML = modalFormHtml(m);
       testBtn.classList.remove('hidden');
-      testBtn.textContent = 'Testen';
-      saveBtn.textContent = m.mode === 'edit' ? 'Speichern' : 'Anlegen';
+      testBtn.textContent = t('modal_test');
+      saveBtn.textContent = m.mode === 'edit' ? t('btn_save') : t('btn_create');
       saveBtn.dataset.mode = 'form';
     }
     bodyEl.scrollTop = scrollTop;
@@ -953,7 +1515,7 @@
     } else if (newAdapter === 'ytdlp') {
       if (builtinBases.includes(m.base_url)) m.base_url = '';
       m.config = {
-        sorts: [{ key: 'default', label: 'Standard', url: '{base}/page/{page}/', first_url: '{base}/' }],
+        sorts: [{ key: 'default', label: t('form_sort_default'), url: '{base}/page/{page}/', first_url: '{base}/' }],
         format: '', impersonate: '',
       };
       m.sortIndex = 0;
@@ -1049,7 +1611,7 @@
       let n = sorts.length + 1;
       let key;
       do { key = `sort-${n++}`; } while (sorts.some((s) => s.key === key));
-      sorts.push({ key, label: 'Neue Sortierung', url: '{base}/page/{page}/', first_url: '' });
+      sorts.push({ key, label: t('modal_new_sort_label'), url: '{base}/page/{page}/', first_url: '' });
       m.testResult = null;
       renderModal();
     } else if (act === 'remove-sort') {
@@ -1062,7 +1624,7 @@
         renderModal();
       }
     } else if (act === 'add-pattern') {
-      m.config.patterns.push({ label: `Muster ${m.config.patterns.length + 1}`, quality: 'high', regex: '' });
+      m.config.patterns.push({ label: t('modal_new_pattern_label', { n: m.config.patterns.length + 1 }), quality: 'high', regex: '' });
       m.testResult = null;
       renderModal();
     } else if (act === 'remove-pattern') {
@@ -1077,7 +1639,7 @@
     if (!m || m.mode === 'result') return;
     const btn = $('#modal-test');
     btn.disabled = true;
-    btn.textContent = 'Teste …';
+    btn.textContent = t('test_testing');
     const draft = collectDraft(m);
     let result;
     try {
@@ -1092,7 +1654,7 @@
       if (box) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
     btn.disabled = false;
-    btn.textContent = 'Testen';
+    btn.textContent = t('modal_test');
   }
 
   async function saveModal() {
@@ -1100,19 +1662,19 @@
     if (!m) return;
     if (m.mode === 'result') { closeModal(); return; }
     const draft = collectDraft(m);
-    if (!draft.name) { toast('Bitte einen Namen angeben.', true); $('[data-mfield="name"]')?.focus(); return; }
+    if (!draft.name) { toast(t('toast_please_name'), true); $('[data-mfield="name"]')?.focus(); return; }
     if (draft.base_url && !/^https?:\/\//i.test(draft.base_url)) {
-      toast('Basis-URL muss mit http:// oder https:// beginnen.', true); return;
+      toast(t('toast_base_url_invalid'), true); return;
     }
     const btn = $('#modal-save');
     btn.disabled = true;
     try {
       if (m.mode === 'edit') {
         await api('/api/sites/' + encodeURIComponent(m.siteId), { method: 'PUT', body: JSON.stringify(draft) });
-        toast('Seite gespeichert.');
+        toast(t('toast_site_saved'));
       } else {
         await api('/api/sites', { method: 'POST', body: JSON.stringify(draft) });
-        toast('Seite angelegt.');
+        toast(t('toast_site_created'));
       }
       closeModal();
       S.lastSitesSig = '';
@@ -1134,7 +1696,7 @@
     $('#btn-mix-next-video').addEventListener('click', async () => {
       try {
         await api('/api/mix/next-video', { method: 'POST' });
-        toast('Nächstes Video – Stream bleibt verbunden.');
+        toast(t('toast_next_video'));
         S.lastSitesSig = '';
         await refreshStatus();
       } catch (e) { toast(e.message, true); }
@@ -1143,14 +1705,14 @@
       try {
         const current = !!(S.status && S.status.mix && S.status.mix.repeat);
         const res = await api('/api/mix/repeat', { method: 'POST', body: JSON.stringify({ enabled: !current }) });
-        toast(res.enabled ? 'Wiederholen eingeschaltet – aktuelles Video läuft in Schleife.' : 'Wiederholen ausgeschaltet – Rotation läuft weiter.');
+        toast(res.enabled ? t('toast_repeat_on') : t('toast_repeat_off'));
         await refreshStatus();
       } catch (e) { toast(e.message, true); }
     });
     $('#btn-mix-next-site').addEventListener('click', async () => {
       try {
         const res = await api('/api/mix/next-site', { method: 'POST' });
-        toast(`Wechsle zu „${res.next_site_name || 'nächste Seite'}“ – Stream bleibt verbunden.`);
+        toast(t('toast_next_site', { name: res.next_site_name || t('next_site_fallback') }));
         S.lastSitesSig = '';
         await refreshStatus();
       } catch (e) { toast(e.message, true); }
@@ -1158,16 +1720,19 @@
     $('#btn-mix-restart').addEventListener('click', async () => {
       try {
         await api('/api/streams/mix/restart', { method: 'POST' });
-        toast('Mix-Kanal wird neu gestartet – Zuschauer müssen sich ggf. neu verbinden.');
+        toast(t('toast_mix_restarted'));
         await refreshStatus();
       } catch (e) { toast(e.message, true); }
     });
     $('#btn-refresh-lists').addEventListener('click', async () => {
       try {
         await api('/api/playlists/refresh', { method: 'POST' });
-        toast('Alle Listen werden neu geladen.');
+        toast(t('toast_lists_reloaded'));
         await refreshStatus();
       } catch (e) { toast(e.message, true); }
+    });
+    $$('.lang-switch button').forEach((btn) => {
+      btn.addEventListener('click', () => setLanguage(btn.dataset.lang));
     });
     document.addEventListener('click', (e) => {
       const t = e.target.closest('[data-copy-target]');
@@ -1193,12 +1758,47 @@
     $('#log-level').addEventListener('change', (e) => { S.logLevel = e.target.value; S.logsSig = ''; loadLogs(); });
   }
 
+  function applyStaticI18n() {
+    document.documentElement.lang = LANG;
+    $$('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
+    $$('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+    $$('[data-i18n-aria]').forEach((el) => { el.setAttribute('aria-label', t(el.dataset.i18nAria)); });
+    $$('[data-i18n-tip]').forEach((el) => { el.dataset.tip = t(el.dataset.i18nTip); });
+    $$('[data-i18n-placeholder]').forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+    $$('.lang-switch button').forEach((b) => b.classList.toggle('active', b.dataset.lang === LANG));
+    const titleEl = $('#modal-title');
+    if (titleEl && !S.modal) titleEl.textContent = t('modal_page');
+  }
+
+  function setLanguage(lang) {
+    if (lang !== 'de' && lang !== 'en') return;
+    LANG = lang;
+    try { localStorage.setItem(LANG_KEY, LANG); } catch (e) { /* ignore */ }
+    applyStaticI18n();
+    if (S.presets) {
+      S.settingsPopulated = false;
+      populateSettings();
+      S.settingsPopulated = true;
+    }
+    if (S.status) {
+      S.lastSitesSig = '';
+      renderTopbar();
+      renderMix();
+      renderSites();
+      updateSitesDynamic();
+    }
+    if (S.modal) renderModal();
+    S.logsSig = '';
+    loadLogs(true);
+  }
+
   async function init() {
     wire();
+    applyStaticI18n();
     try {
       S.presets = await api('/api/presets');
     } catch (e) {
-      toast('Voreinstellungen konnten nicht geladen werden: ' + e.message, true);
+      toast(t('presets_failed') + e.message, true);
     }
     await refreshStatus();
     await loadLogs();
