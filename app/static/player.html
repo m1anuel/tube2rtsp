@@ -232,6 +232,9 @@
       setupGen++;
       clearReconnectTimer();
       clearTimeout(waitingTimer);
+      // Native HLS-Verbindung wirklich trennen (MediaMTX-HLS-Muxer kann danach schließen)
+      try { video.pause(); } catch (e) { /* ignore */ }
+      try { video.removeAttribute('src'); video.load(); } catch (e) { /* ignore */ }
     }
 
     function onPlaybackAdvance() {
@@ -485,9 +488,13 @@
           } catch (err) { /* ignore */ }
         }
         if (changed) {
-          // iOS-natives HLS hält oft noch 10–20 s alten Puffer. Neu verbinden, damit
-          // das nächste Video sofort am Live-Rand startet.
-          setupPlayer();
+          // iOS-natives HLS hält oft noch 10–20 s alten Puffer. Verbindung trennen,
+          // dem MediaMTX-HLS-Muxer kurz Zeit zum Schließen geben (hlsMuxerCloseAfter)
+          // und dann frisch am Live-Rand des neuen Videos verbinden.
+          teardownPlayer();
+          showLoading(true);
+          await sleep(1300);
+          if (started) setupPlayer();
           showStatus(t('switched'), 1200);
         } else {
           showStatus(t('nextFailed'), 2400);

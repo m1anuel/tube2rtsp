@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import math
 import os
 import re
 import shutil
@@ -16,7 +15,7 @@ from urllib.parse import urlparse
 import httpx
 import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import adapters
@@ -39,14 +38,10 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.20.9"
+APP_VERSION = "1.21.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
-# Native iOS-HLS startet bevorzugt am Anfang der Playlist. MediaMTX hält standardmäßig
-# mehrere Segmente vor; wir kürzen die Live-Playlist auf die neuesten N Segmente, damit
-# iPhone/Safari nah am Live-Rand startet (weniger Verzögerung, schnelleres Umschalten).
-HLS_KEEP_SEGMENTS = max(1, int(os.environ.get("HLS_KEEP_SEGMENTS", "2") or "2"))
 
 
 # ============================================================================ Validierung
@@ -373,76 +368,8 @@ async def player() -> FileResponse:
     return FileResponse(STATIC_DIR / "player.html", headers={"Cache-Control": "no-store"})
 
 
-_HLS_GLOBAL_TAGS = (
-    "#EXTM3U", "#EXT-X-VERSION", "#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE",
-    "#EXT-X-ALLOW-CACHE", "#EXT-X-INDEPENDENT-SEGMENTS", "#EXT-X-PLAYLIST-TYPE",
-    "#EXT-X-START", "#EXT-X-DISCONTINUITY-SEQUENCE",
-)
-
-
-def _trim_hls_playlist(text: str, keep: int) -> str:
-    """Live-HLS-Playlist auf die neuesten `keep` Segmente kürzen (Master bleibt unverändert)."""
-    lines = text.splitlines()
-    if any(ln.strip().startswith("#EXT-X-STREAM-INF") for ln in lines):
-        return text
-    header: list[str] = []
-    blocks: list[list[str]] = []
-    pending: list[str] = []
-    trailer: list[str] = []
-    for ln in lines:
-        s = ln.strip()
-        if not s:
-            continue
-        if s.startswith("#"):
-            if s.startswith("#EXT-X-ENDLIST"):
-                trailer.append(s)
-                continue
-            if s.startswith(_HLS_GLOBAL_TAGS) and not blocks and not pending:
-                header.append(s)
-            else:
-                pending.append(s)
-        else:
-            pending.append(s)
-            blocks.append(pending)
-            pending = []
-    trailer.extend(pending)
-    if len(blocks) <= keep:
-        return text
-    omitted = len(blocks) - keep
-    kept = blocks[omitted:]
-    max_dur = 0.0
-    for block in kept:
-        for tag in block:
-            m = re.match(r"#EXTINF:([\d.]+)", tag)
-            if m:
-                max_dur = max(max_dur, float(m.group(1)))
-    target = max(1, int(math.ceil(max_dur - 1e-6))) if max_dur > 0 else 1
-    out: list[str] = []
-    seen_target = False
-    seen_seq = False
-    for h in header:
-        if h.startswith("#EXT-X-TARGETDURATION:"):
-            out.append(f"#EXT-X-TARGETDURATION:{target}")
-            seen_target = True
-        elif h.startswith("#EXT-X-MEDIA-SEQUENCE:"):
-            m = re.match(r"#EXT-X-MEDIA-SEQUENCE:(\d+)", h)
-            seq = int(m.group(1)) if m else 0
-            out.append(f"#EXT-X-MEDIA-SEQUENCE:{seq + omitted}")
-            seen_seq = True
-        else:
-            out.append(h)
-    if not seen_target:
-        out.insert(1, f"#EXT-X-TARGETDURATION:{target}")
-    if not seen_seq:
-        out.insert(1, f"#EXT-X-MEDIA-SEQUENCE:{omitted}")
-    for block in kept:
-        out.extend(block)
-    out.extend(trailer)
-    return "\n".join(out) + "\n"
-
-
 @app.api_route("/hls/{path:path}", methods=["GET", "HEAD"])
-async def hls_proxy(path: str, request: Request) -> Response:
+async def hls_proxy(path: str, request: Request) -> StreamingResponse:
     """MediaMTX-HLS (nur lokal) über den WebUI-Port erreichbar machen."""
     url = f"{HLS_UPSTREAM}/{path}"
     if request.url.query:
@@ -466,26 +393,6 @@ async def hls_proxy(path: str, request: Request) -> Response:
     ):
         if k in upstream.headers:
             out_headers[k] = upstream.headers[k]
-
-    upstream_ct = upstream.headers.get("content-type") or ""
-    content_type = upstream_ct.lower()
-    is_m3u8 = "mpegurl" in content_type or path.lower().endswith(".m3u8")
-    if is_m3u8 and request.method == "GET" and upstream.status_code == 200:
-        try:
-            raw = await upstream.aread()
-            text = raw.decode("utf-8", "replace")
-            trimmed = _trim_hls_playlist(text, HLS_KEEP_SEGMENTS)
-            data = trimmed.encode("utf-8")
-        finally:
-            with contextlib.suppress(Exception):
-                await upstream.aclose()
-            with contextlib.suppress(Exception):
-                await client.aclose()
-        out_headers["content-length"] = str(len(data))
-        out_headers.pop("etag", None)
-        out_headers.pop("last-modified", None)
-        out_headers["cache-control"] = "no-store, no-cache, must-revalidate"
-        return Response(content=data, status_code=200, headers=out_headers, media_type=upstream_ct)
 
     async def body():
         try:
