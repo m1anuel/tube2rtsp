@@ -56,6 +56,7 @@
       modal_test: 'Testen',
       modal_cancel: 'Abbrechen',
       modal_save: 'Speichern',
+      api_connect_failed: 'Keine Verbindung zur App: ',
       copy_not_possible: 'Kopieren nicht möglich',
       copy_ok: 'In die Zwischenablage kopiert.',
       copy_fail: 'Kopieren fehlgeschlagen: ',
@@ -281,6 +282,7 @@
       modal_test: 'Test',
       modal_cancel: 'Cancel',
       modal_save: 'Save',
+      api_connect_failed: 'No connection to app: ',
       copy_not_possible: 'Copy not possible',
       copy_ok: 'Copied to clipboard.',
       copy_fail: 'Copy failed: ',
@@ -574,7 +576,7 @@
     try {
       resp = await fetch(path, init);
     } catch (e) {
-      throw new Error('Keine Verbindung zur App: ' + e.message);
+      throw new Error(t('api_connect_failed') + e.message);
     }
     let data = null;
     const text = await resp.text();
@@ -696,6 +698,7 @@
       ['Prüfe Video …', 'Checking video …'],
       ['Lade mit yt-dlp …', 'Downloading with yt-dlp …'],
       ['Warte auf vorab geladenes Video …', 'Waiting for preloaded video …'],
+      ['Warte auf nächstes Video …', 'Waiting for next video …'],
       ['Warte auf Videos …', 'Waiting for videos …'],
       ['Starte Stream …', 'Starting stream …'],
       ['Startbild', 'Title card'],
