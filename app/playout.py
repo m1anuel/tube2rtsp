@@ -3027,10 +3027,23 @@ class PreloadManager:
                 "site_name": site.get("name", entry.item.site_name),
                 "duration": entry.item.duration,
                 "state": entry.state,
+                "phase": self._entry_phase(entry),
                 "pct": entry.pct,
                 "detail": entry.detail,
             })
         return out
+
+    @staticmethod
+    def _entry_phase(entry: "PreloadEntry") -> str:
+        """loading = wird heruntergeladen, processing = wird bearbeitet, ready = fertig."""
+        if entry.state == "ready":
+            return "ready"
+        if entry.state == "preparing":
+            d = (entry.detail or "").strip().lower()
+            if d.startswith(("lade ", "lädt ")):
+                return "loading"
+            return "processing"
+        return "ready"
 
     def site_status(self, site_id: str) -> dict[str, Any]:
         limit = self._limit()

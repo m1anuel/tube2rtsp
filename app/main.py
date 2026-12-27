@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.20.5"
+APP_VERSION = "1.20.6"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -281,7 +281,7 @@ async def build_status() -> dict[str, Any]:
         upcoming.append({
             "title": p.get("title", ""), "site_id": p.get("site_id", ""),
             "site_name": p.get("site_name", ""), "duration": p.get("duration", ""),
-            "state": "queued", "pct": None, "detail": "",
+            "state": "queued", "phase": "ready", "pct": None, "detail": "",
         })
     upcoming.extend(manager.preloader.upcoming_status())
     try:

@@ -94,7 +94,9 @@
       toast_switch_site: 'Wechsle zu „{name}“ – Stream bleibt verbunden.',
       cycle_page: 'Seite {idx}/{total}: {name} · {v}/{limit} Videos',
       cycle_switch_after: ' · Wechsel nach diesem Video',
-      pending_ready: 'Fertig vorgeladen',
+      pending_ready: 'Bereit zum Abspielen',
+      pending_phase_loading: 'Lädt …',
+      pending_phase_processing: 'Wird bearbeitet …',
       pending_loading: '(lädt{pct})',
       pending_preparing: 'wird vorbereitet{pct}: {site}{title}',
       confirm_delete: 'Seite „{name}“ wirklich löschen? Der eigene RTSP-Kanal wird entfernt.',
@@ -327,7 +329,9 @@
       toast_switch_site: 'Switching to “{name}” – stream stays connected.',
       cycle_page: 'Site {idx}/{total}: {name} · {v}/{limit} videos',
       cycle_switch_after: ' · switch after this video',
-      pending_ready: 'Fully preloaded',
+      pending_ready: 'Ready to play',
+      pending_phase_loading: 'Loading …',
+      pending_phase_processing: 'Processing …',
       pending_loading: '(loading{pct})',
       pending_preparing: 'preparing{pct}: {site}{title}',
       confirm_delete: 'Really delete site “{name}”? Its own RTSP channel will be removed.',
@@ -867,6 +871,21 @@
     // Danach (Warteschlange + vorgeladene Videos in Rotationsreihenfolge)
     const pendEl = $('#mix-pending');
     const items = [];
+    const ICON_SPINNER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/></svg>';
+    const ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+    const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+    function pendingPhaseIcon(phase) {
+      if (phase === 'loading') {
+        const label = esc(t('pending_phase_loading'));
+        return `<span class="p-icon p-spinner" role="img" title="${label}" aria-label="${label}">${ICON_SPINNER}</span>`;
+      }
+      if (phase === 'processing') {
+        const label = esc(t('pending_phase_processing'));
+        return `<span class="p-icon p-gear" role="img" title="${label}" aria-label="${label}">${ICON_GEAR}</span>`;
+      }
+      const label = esc(t('pending_ready'));
+      return `<span class="p-icon p-check" role="img" title="${label}" aria-label="${label}">${ICON_CHECK}</span>`;
+    }
     const upcoming = Array.isArray(mt.upcoming) ? mt.upcoming : (mt.pending || []);
     upcoming.forEach((p) => {
       let dur = '';
@@ -874,19 +893,23 @@
         const dtxt = typeof p.duration === 'number' ? fmtDur(p.duration) : String(p.duration).replace(/\s+/g, ' ').trim();
         if (dtxt) dur = ` <span class="p-dur">${esc(dtxt)}</span>`;
       }
-      let state = '';
-      if (p.state === 'preparing') {
-        const pct = (p.pct !== null && p.pct !== undefined) ? ` ${p.pct} %` : ' …';
-        state = ` <span class="p-state">${esc(t('pending_loading', { pct }))}</span>`;
-      } else {
-        state = ` <span class="p-check" title="${esc(t('pending_ready'))}" aria-label="${esc(t('pending_ready'))}">✓</span>`;
+      let phase = p.phase;
+      if (!phase) {
+        if (p.state === 'ready' || p.state === 'queued') phase = 'ready';
+        else if (p.state === 'preparing') phase = /^\s*(lade|lädt)/i.test(p.detail || '') ? 'loading' : 'processing';
+        else phase = 'ready';
+      }
+      let state = pendingPhaseIcon(phase);
+      if (phase === 'loading' && p.pct !== null && p.pct !== undefined) {
+        state += ` <span class="p-pct">${p.pct} %</span>`;
       }
       items.push(`<li><span class="p-site">${esc(p.site_name || '')}</span>${esc(p.title || '')}${dur}${state}</li>`);
     });
     if (!items.length && mt.prefetch && mt.prefetch.title) {
       const pf = mt.prefetch;
-      const pct = (pf.pct !== null && pf.pct !== undefined) ? ` (${pf.pct} %)` : '';
-      items.push(`<li class="pending-prep">${esc(t('pending_preparing', { pct, site: pf.site_name ? pf.site_name + ' – ' : '', title: pf.title }))}</li>`);
+      const phase = pf.stage === 'download' ? 'loading' : 'processing';
+      const pct = (pf.pct !== null && pf.pct !== undefined) ? ` <span class="p-pct">${pf.pct} %</span>` : '';
+      items.push(`<li class="pending-prep">${pendingPhaseIcon(phase)}${pct} ${esc(t('pending_preparing', { pct: '', site: pf.site_name ? pf.site_name + ' – ' : '', title: pf.title }))}</li>`);
     }
     pendEl.innerHTML = items.length ? items.join('') : '<li class="muted">–</li>';
   }
