@@ -579,6 +579,7 @@ class StreamWorker:
         self.seq = 0
         self.next_offset = 0.0
         self.held: set[str] = set()
+        self._preparing_uid: str | None = None   # gerade vom Producer gepicktes/vorbereitetes Video
         self.failed_attempts = 0
         self.mix_site_id: str | None = None
         self.mix_videos_on_site = 0
@@ -1287,6 +1288,7 @@ class StreamWorker:
 
     async def _producer_loop(self) -> None:
         while not self.stop_event.is_set():
+            self._preparing_uid = None
             if self.skip_event.is_set():
                 await self._apply_switch()
                 continue
@@ -1318,10 +1320,13 @@ class StreamWorker:
             except Exception as exc:
                 log.warning("[%s] Auswahl fehlgeschlagen: %s", self.name, exc)
                 item = None
+            if item is not None:
+                self._preparing_uid = item.uid
             if item is not None and self.kind == "mix":
                 self._pick_seq += 1
                 self._pick_snapshots[item.uid] = (self._pick_seq, prev_site, prev_count)
             if self.skip_event.is_set():
+                self._preparing_uid = None
                 # Auswahl fiel mit dem Wechsel zusammen: Video wieder freigeben.
                 if item is not None:
                     if not self.manager.preloader.give_back(item):
@@ -1336,6 +1341,7 @@ class StreamWorker:
                 if not self.manager.preloader.give_back(item):
                     self.scheduler.unpick(item.uid)
                 self._pick_snapshots.pop(item.uid, None)
+                self._preparing_uid = None
                 self.mix_site_id = self._switch_target
                 self.mix_videos_on_site = 0
                 continue
@@ -2860,6 +2866,21 @@ class PreloadManager:
             if not entry.claimed:
                 entry.unlimited = False
         if self._pending_prepared_count() > 0:
+            return
+        worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
+        prep_uid = getattr(worker, "_preparing_uid", None) if worker is not None and worker.kind == "mix" else None
+        if prep_uid:
+            # Der Producer bereitet gerade das nächste Video vor (auch wenn es aus der
+            # Vorrats-Warteschlange entnommen wurde): nur dieses lädt ohne Limit.
+            ent = self.entries.get(prep_uid)
+            if ent is not None and not ent.claimed and ent.state == "preparing":
+                ent.unlimited = True
+                if not prev.get(ent.item.uid, False):
+                    site = self.store.get_site(ent.site_id) or {}
+                    log.info(
+                        "[preload:%s] Nächstes Video lädt ohne Limit: %s",
+                        site.get("slug", ent.site_id), ent.item.title[:70],
+                    )
             return
         queues_left = {sid: deque(q) for sid, q in self.queues.items()}
         chosen: PreloadEntry | None = None
