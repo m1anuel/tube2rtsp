@@ -149,7 +149,7 @@
         <label class="field">
           <span data-i18n="set_preload_label">Videos vorladen (gesamt)</span>
           <input id="set-preload-count" name="preload_count" type="number" min="0" max="20" step="1">
-          <small data-i18n="set_preload_help">So viele kommende Videos werden entlang der Mix-Rotation im Hintergrund geladen und getestet – auch für die nächste Seite rechtzeitig vor dem Seitenwechsel (0 = aus).</small>
+          <small data-i18n="set_preload_help">So viele kommende Videos werden insgesamt vorbereitet – bereits fertige Folgevideos in der Mix-Warteschlange zählen mit. Sind genug Videos da, wird nichts weiter nachgeladen (0 = aus).</small>
         </label>
         <label class="field">
           <span data-i18n="set_download_limit_label">Download-Geschwindigkeit max. (Mbit/s)</span>
@@ -218,6 +218,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=20"></script>
+  <script src="/static/app.js?v=21"></script>
 </body>
 </html>

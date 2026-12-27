@@ -92,7 +92,7 @@ sort order, and description.
 | List refresh interval (minutes) | Automatically reload lists in the background and restart selection from the top of the chosen sort order |
 | History size | Recently played videos per site to skip |
 | Minimum video duration | Skip videos shorter than this many minutes (0 disables the filter) |
-| Preload count | Total upcoming videos preloaded along the mix rotation (includes the next site ahead of a site switch); zero disables preloading |
+| Preload count | Total upcoming videos prepared in advance (finished videos already waiting in the mix queue count toward this total; nothing extra is downloaded once the configured number is ready); zero disables preloading |
 | Max download speed | Global download limit in Mbit/s across preload and playback downloads (0 = unlimited); the first video after startup loads once without limit so the stream starts faster |
 | Mix channel enabled | Make the mix channel available (runs continuously live) |
 | On-demand grace period (site channels) | Seconds a per-site channel keeps running without viewers before it stops (5–3600, default 120) |

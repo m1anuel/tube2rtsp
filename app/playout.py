@@ -1262,8 +1262,16 @@ class StreamWorker:
             if self._repeat_synced or self._repeat_template is not None:
                 self._leave_repeat()
                 continue
-            # Warten, falls die Warteschlange voll ist
-            if self.queue.full():
+            # Warten, falls die Warteschlange voll ist. Beim Mix zählt die eingestellte
+            # Vorladezahl: bei preload_count=1 wird nur 1 Folgevideo vorbereitet (ab 2 wie bisher 2).
+            target_queue = self.queue.maxsize
+            if self.kind == "mix":
+                try:
+                    pc = int(self.store.settings.get("preload_count", 2) or 0)
+                except Exception:
+                    pc = 2
+                target_queue = max(1, min(int(self.queue.maxsize or 2), pc))
+            if self.queue.full() or self.queue.qsize() >= target_queue:
                 await self._sleep(0.15)
                 continue
             prev_site, prev_count = self.mix_site_id, self.mix_videos_on_site
@@ -2558,6 +2566,23 @@ class PreloadManager:
         except Exception:
             return 2
 
+    def _pending_prepared_count(self) -> int:
+        """Bereits fertig vorbereitete Folgevideos in der Mix-Warteschlange (zählen mit)."""
+        worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
+        if worker is None or worker.kind != "mix":
+            return 0
+        try:
+            return sum(
+                1 for info in list(worker.pending_infos)
+                if not info.get("system") and not info.get("repeat_copy")
+            )
+        except Exception:
+            return 0
+
+    def _pool_limit(self) -> int:
+        """Wie viele zusätzliche Videos darf der Vorrat noch halten?"""
+        return max(0, self._limit() - self._pending_prepared_count())
+
     # ------------------------------------------------------------------ Supervisor / Planer
     async def _supervise(self) -> None:
         while self._started:
@@ -2612,7 +2637,8 @@ class PreloadManager:
         return sum(e.size for e in self.entries.values() if e.state == "ready" and not e.claimed)
 
     async def _plan(self) -> None:
-        limit = self._limit()
+        configured = self._limit()
+        limit = max(0, configured - self._pending_prepared_count())
         enabled_sites = self.store.enabled_sites()
         enabled_ids = {s["id"] for s in enabled_sites}
         # Gelöschte/deaktivierte Seiten aufräumen
@@ -2975,7 +3001,7 @@ class PreloadManager:
     # ------------------------------------------------------------------ Status
     def upcoming_status(self, limit: int | None = None) -> list[dict[str, Any]]:
         """Vorgeladene/werdende Pool-Videos in Reihenfolge der Mix-Rotation."""
-        slots = self._limit() if limit is None else max(0, min(20, int(limit)))
+        slots = self._pool_limit() if limit is None else max(0, min(20, int(limit)))
         if slots <= 0:
             return []
         plan = self._rotation_plan(slots)
