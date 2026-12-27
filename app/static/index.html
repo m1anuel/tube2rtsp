@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=20">
+  <link rel="stylesheet" href="/static/style.css?v=21">
 </head>
 <body>
   <header class="topbar">
@@ -33,6 +33,13 @@
             <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
           </svg>
         </button>
+        <a id="btn-open-player" class="btn btn-topbar-icon btn-player-link" href="/player" target="_blank" rel="noopener" aria-label="Player öffnen" data-tip="Player öffnen" data-i18n-tip="btn_player_tip" data-i18n-aria="btn_player_tip">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="19" height="13.5" rx="2.5"/>
+            <path d="M10 7.2l5.2 3-5.2 3z" fill="currentColor" stroke="none"/>
+            <path d="M8 21h8M12 17v4"/>
+          </svg>
+        </a>
       </div>
       <div class="topbar-status">
         <span id="mtx-pill" class="pill pill-muted"><span class="dot"></span>MediaMTX …</span>
@@ -212,6 +219,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>
