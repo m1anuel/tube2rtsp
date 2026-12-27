@@ -51,11 +51,13 @@ LOUDNESS_LIMITER = 0.794   # ca. -2 dBFS Sample-Peak; hält AAC-True-Peak unter 
 
 
 class GlobalRateLimiter:
-    """Globales Download-Limit (MB/s) für alle HTTP-Downloads + yt-dlp-Prozesse.
+    """Globales Download-Limit (Mbit/s) für alle HTTP-Downloads + yt-dlp-Prozesse.
 
     HTTP: gemeinsamer Token-Bucket über alle Threads/Verbindungen.
-    yt-dlp: bei aktivem Limit läuft höchstens ein Prozess gleichzeitig und bekommt
-    die halbe Rate; die andere Hälfte bleibt für parallele HTTP-Downloads.
+    yt-dlp: bei aktivem Limit läuft höchstens ein Prozess gleichzeitig, mit einem
+    einzelnen Fragment-Stream (--concurrent-fragments 1, sonst würde yt-dlp das
+    Limit pro Fragment anwenden) und der halben Rate; die andere Hälfte bleibt
+    für parallele HTTP-Downloads.
     """
 
     def __init__(self) -> None:
@@ -71,10 +73,11 @@ class GlobalRateLimiter:
 
     def limit_bps(self) -> int:
         try:
-            mbps = int(self._provider() if self._provider is not None else 0) or 0
+            mbit = int(self._provider() if self._provider is not None else 0) or 0
         except Exception:
-            mbps = 0
-        return max(0, mbps) * 1024 * 1024
+            mbit = 0
+        # Mbit/s (dezimal, wie beim Internetanschluss üblich) → Bytes/s
+        return max(0, mbit) * 1_000_000 // 8
 
     def http_rate_bps(self) -> int:
         limit = self.limit_bps()
@@ -1795,9 +1798,12 @@ class StreamWorker:
     async def _download_ytdlp(self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path) -> Path:
         quality = self.store.settings.get("video_quality", "best")
         fmt = resolved.format or adapters.default_ytdlp_format(quality)
+        limit_bps = DOWNLOAD_LIMITER.limit_bps()
         args = [
             "--no-playlist", "--no-progress", "--newline", "--no-warnings", "--no-mtime",
-            "--concurrent-fragments", "8",
+            # Bei aktivem Limit nur ein Fragment gleichzeitig: --limit-rate gilt pro
+            # Fragment-Stream, 8 parallele Fragmente würden das Limit 8-fach überschreiten.
+            "--concurrent-fragments", "1" if limit_bps > 0 else "8",
             "--merge-output-format", "mp4", "-f", fmt,
             "-o", "media.%(ext)s", "--paths", f"home:{dl_dir}",
         ]
@@ -1808,7 +1814,6 @@ class StreamWorker:
         if resolved.impersonate:
             args += ["--impersonate", "chrome"]
         args += ["--", resolved.url]
-        limit_bps = DOWNLOAD_LIMITER.limit_bps()
         if limit_bps > 0:
             args[2:2] = ["--limit-rate", str(max(1, limit_bps // 2))]
         self._progress(item, "Lade mit yt-dlp …")

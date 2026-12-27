@@ -88,7 +88,7 @@ sort order, and description.
 | History size | Recently played videos per site to skip |
 | Minimum video duration | Skip videos shorter than this many minutes (0 disables the filter) |
 | Preload count | Total upcoming videos preloaded along the mix rotation (includes the next site ahead of a site switch); zero disables preloading |
-| Max download speed | Global download limit in MB/s across preload and playback downloads (0 = unlimited) |
+| Max download speed | Global download limit in Mbit/s across preload and playback downloads (0 = unlimited) |
 | Mix channel enabled | Make the mix channel available (runs continuously live) |
 | On-demand grace period (site channels) | Seconds a per-site channel keeps running without viewers before it stops (5–3600, default 120) |
 | Preload enabled | Preload and pre-test upcoming videos |

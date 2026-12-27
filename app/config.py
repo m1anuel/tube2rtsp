@@ -29,7 +29,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ondemand_close_after": 120,  # Sekunden, die On-Demand-Seitenkanäle ohne Zuschauer weiterlaufen
     "preload_enabled": True,      # nächste Videos im Hintergrund vorladen/testen
     "preload_count": 2,           # so viele kommende Videos gesamt entlang der Mix-Rotation vorladen
-    "download_limit_mbps": 0,     # globales Download-Limit in MB/s (0 = unbegrenzt)
+    "download_limit_mbps": 0,     # globales Download-Limit in Mbit/s (0 = unbegrenzt)
     "rtsp_port": 8554,
 }
 
@@ -80,9 +80,9 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     # Migration: alte Einstellung „pro Seite“ wird zum allgemeinen Vorrat (gesamt).
     preload_raw = raw.get("preload_count", raw.get("preload_per_site", 2))
     out["preload_count"] = clamp_int(preload_raw, 0, 20, 2)
-    # Download-Limit in 10er-Schritten (0–1000 MB/s; 0 = unbegrenzt)
-    dl_val = clamp_int(raw.get("download_limit_mbps", 0), 0, 1000, 0)
-    out["download_limit_mbps"] = max(0, min(1000, int(round(dl_val / 10.0)) * 10))
+    # Download-Limit in 10er-Schritten (0–10000 Mbit/s; 0 = unbegrenzt)
+    dl_val = clamp_int(raw.get("download_limit_mbps", 0), 0, 10000, 0)
+    out["download_limit_mbps"] = max(0, min(10000, int(round(dl_val / 10.0)) * 10))
     out["rtsp_port"] = clamp_int(raw.get("rtsp_port", 8554), 1, 65535, 8554)
     return out
 
