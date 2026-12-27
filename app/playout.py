@@ -2440,6 +2440,7 @@ class _PreloadDownloader:
     _download_http_sync = StreamWorker._download_http_sync
     _download_parallel = StreamWorker._download_parallel
     _download_hls = StreamWorker._download_hls
+    _download_hls_sync = StreamWorker._download_hls_sync
     _download_ytdlp = StreamWorker._download_ytdlp
 
     def __init__(self, name: str, stop_event: asyncio.Event, store: ConfigStore, progress_cb: Any) -> None:
