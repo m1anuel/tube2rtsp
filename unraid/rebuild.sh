@@ -23,8 +23,6 @@ docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d \
   --name "$NAME" \
   --restart unless-stopped \
-  --dns 1.1.1.1 \
-  --dns 8.8.8.8 \
   --label "net.unraid.docker.managed=dockerman" \
   --label "net.unraid.docker.webui=http://[IP]:[PORT:8080]/" \
   --label "net.unraid.docker.icon=https://raw.githubusercontent.com/m1anuel/tube2rtsp/main/icon.png" \
