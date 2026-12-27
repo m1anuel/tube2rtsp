@@ -40,8 +40,9 @@ and `<rtsp-port>` with your deployment values. The mix channel runs continuously
 (configurable).
 
 Video is passed through without re-encoding where possible; unsupported codecs can optionally
-be converted to H.264. Resolution may change between videos; audio is normalized to stereo AAC.
-The stream stays connected across videos.
+be converted to H.264. Resolution may change between videos; audio is normalized to stereo AAC
+and adjusted to a consistent loudness (target −16 LUFS, peak-limited) so quiet videos stay
+audible. The stream stays connected across videos.
 
 ## Sites and adapters
 

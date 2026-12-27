@@ -41,6 +41,13 @@ PRELOAD_MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
 SLATE_DURATION = 1.8
 GAP = 0.25
 CHUNK = 262144
+# Lautheitsanpassung: jedes Video wird auf eine einheitliche Lautstärke gebracht,
+# damit leise Videos nicht im Stream untergehen. Gemessen wird mit EBU R128 (ebur128),
+# angewendet als statischer Gain + Limiter (kein Pumpen, keine A/V-Verschiebung).
+LOUDNESS_TARGET_LUFS = -16.0
+LOUDNESS_MAX_BOOST_DB = 24.0
+LOUDNESS_MAX_CUT_DB = -24.0
+LOUDNESS_LIMITER = 0.794   # ca. -2 dBFS Sample-Peak; hält AAC-True-Peak unter ~-1.5 dBTP
 SLATE_TITLES = {"title": "Warte auf nächstes Video …", "system": True}
 
 FFMPEG_WARN_WORDS = ("error", "failed", "invalid", "unable", "cannot", "refused", "broken", "timestamp", "non-monotonous")
@@ -1463,6 +1470,70 @@ class StreamWorker:
         except Exception as exc:
             raise RuntimeError(f"ffprobe-JSON ungültig: {exc}")
 
+    async def _measure_loudness(self, path: str | Path) -> tuple[float | None, float | None]:
+        """Integrierte Lautheit (LUFS) und True Peak (dBTP) per EBU R128 messen."""
+        cmd = [
+            FFMPEG, "-hide_banner", "-nostdin", "-i", str(path), "-vn", "-sn", "-dn",
+            "-af", "ebur128=peak=true:framelog=-8", "-f", "null", "-",
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            try:
+                _, err = await asyncio.wait_for(proc.communicate(), timeout=300.0)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(BaseException):
+                    await proc.wait()
+                return None, None
+        except asyncio.CancelledError:
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(BaseException):
+                    await proc.wait()
+            raise
+        text = err.decode("utf-8", "replace")
+
+        def _last(pat: str) -> float | None:
+            found = re.findall(pat, text)
+            if not found:
+                return None
+            raw = found[-1]
+            if "inf" in raw.lower() or raw.lower() == "nan":
+                return None
+            try:
+                return float(raw)
+            except ValueError:
+                return None
+
+        integrated = _last(r"Integrated loudness:\s*\n\s*I:\s+(-?[\d.]+|-?inf|nan)\s+LUFS")
+        peak = _last(r"True peak:\s*\n\s*Peak:\s+(-?[\d.]+|-?inf|nan)\s+dBFS")
+        return integrated, peak
+
+    async def _loudness_gain_db(self, media_path: Path, label: str = "") -> float:
+        """Gain berechnen, um die Lautheit auf LOUDNESS_TARGET_LUFS zu bringen."""
+        integrated, peak = await self._measure_loudness(media_path)
+        suffix = f" ({label})" if label else ""
+        if integrated is None:
+            log.debug("[%s] Lautheitsmessung ohne Ergebnis%s – Audio unverändert", self.name, suffix)
+            return 0.0
+        if integrated <= -69.0 and (peak is None or peak <= -60.0):
+            # Praktisch stumm – nicht noch Rauschen hochziehen.
+            return 0.0
+        gain = LOUDNESS_TARGET_LUFS - integrated
+        gain = max(LOUDNESS_MAX_CUT_DB, min(LOUDNESS_MAX_BOOST_DB, gain))
+        gain = round(gain, 2)
+        log.info(
+            "[%s] Lautheit%s: %.1f LUFS, Peak %s → Gain %+.1f dB",
+            self.name, suffix, integrated,
+            f"{peak:.1f} dBTP" if peak is not None else "?",
+            gain,
+        )
+        return gain
+
     async def _remux_segment(self, item: VideoItem, media_path: Path, resolved: ResolvedStream) -> Segment:
         probe = await self._ffprobe_json(media_path)
         streams = probe.get("streams") or []
@@ -1497,10 +1568,12 @@ class StreamWorker:
         self.seq += 1
         seg_path = seg_dir / f"seg-{self.seq:06d}.ts"
 
-        # Audio: TS-kompatible Codecs (AAC/MP3/AC3) unverändert kopieren – das ist
-        # deutlich schneller als neu kodieren. Der Publisher normalisiert den Ton
-        # ohnehin auf AAC 48 kHz Stereo. Nur exotische Ton-Codecs werden hier gewandelt.
-        copy_audio = bool(astreams) and acodec in ("aac", "mp3", "mp2", "ac3", "eac3")
+        # Audio: immer auf einheitliche Lautheit normalisieren und als AAC 48 kHz Stereo
+        # ins Segment schreiben. Der Publisher kodiert den Ton ohnehin noch einmal.
+        copy_audio = False
+        loudness_gain_db = 0.0
+        if astreams:
+            loudness_gain_db = await self._loudness_gain_db(media_path, item.title[:50])
 
         # Zeitscheibe reservieren: solange _remuxing läuft, erzeugt der Filler-Task
         # keine neuen Slates, damit niemand die PTS-Region des echten Segments überholt.
@@ -1520,10 +1593,16 @@ class StreamWorker:
                     "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-profile:v", "high",
                 ]
             if astreams:
-                if copy_audio:
-                    cmd += ["-c:a", "copy"]
-                else:
-                    cmd += ["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
+                audio_filters = [f"volume={loudness_gain_db:.2f}dB"]
+                if loudness_gain_db > 0.0:
+                    # Bei Anhebung Spitzen begrenzen, damit nichts übersteuert.
+                    audio_filters.append(
+                        f"alimiter=limit={LOUDNESS_LIMITER:.3f}:level=disabled:latency=true"
+                    )
+                cmd += [
+                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                    "-af", ",".join(audio_filters),
+                ]
             else:
                 cmd += ["-an"]
             cmd += [
@@ -1580,6 +1659,7 @@ class StreamWorker:
                 "vcodec": vcodec,
                 "acodec": acodec,
                 "audio_copied": copy_audio,
+                "loudness_gain_db": loudness_gain_db,
                 "reencoded": reencoded,
                 "label": resolved.label,
                 "size": seg_path.stat().st_size,
