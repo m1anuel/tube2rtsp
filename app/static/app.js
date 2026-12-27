@@ -181,6 +181,20 @@
         ? 'Mix-Kanal läuft gerade nicht'
         : 'Aktuelles Video überspringen – nächstes Video der Rotation (Stream bleibt verbunden)';
     }
+    const repeatVideoBtn = $('#btn-mix-repeat-video');
+    if (repeatVideoBtn) {
+      const repeatOn = !!mt.repeat;
+      const cur = mt.current;
+      const curReal = !!(cur && !cur.system);
+      repeatVideoBtn.disabled = !(enabled !== false && mixRunning && (repeatOn || curReal));
+      repeatVideoBtn.textContent = repeatOn ? '🔁 Wiederholen: Ein' : '🔁 Wiederholen: Aus';
+      repeatVideoBtn.classList.toggle('btn-primary', repeatOn);
+      repeatVideoBtn.title = repeatOn
+        ? 'Aktuelles Video wird wiederholt – klicken zum Ausschalten'
+        : (curReal
+          ? 'Aktuelles Video wiederholen (Loop), bis ausgeschaltet wird'
+          : 'Kein laufendes Video zum Wiederholen');
+    }
     const nextBtn = $('#btn-mix-next-site');
     if (nextBtn) {
       const enabledCount = (st.sites || []).filter((x) => x.enabled).length;
@@ -1119,6 +1133,14 @@
         await api('/api/mix/next-video', { method: 'POST' });
         toast('Nächstes Video – Stream bleibt verbunden.');
         S.lastSitesSig = '';
+        await refreshStatus();
+      } catch (e) { toast(e.message, true); }
+    });
+    $('#btn-mix-repeat-video').addEventListener('click', async () => {
+      try {
+        const current = !!(S.status && S.status.mix && S.status.mix.repeat);
+        const res = await api('/api/mix/repeat', { method: 'POST', body: JSON.stringify({ enabled: !current }) });
+        toast(res.enabled ? 'Wiederholen eingeschaltet – aktuelles Video läuft in Schleife.' : 'Wiederholen ausgeschaltet – Rotation läuft weiter.');
         await refreshStatus();
       } catch (e) { toast(e.message, true); }
     });

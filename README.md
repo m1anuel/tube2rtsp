@@ -92,6 +92,8 @@ sort order, and description.
 
 - **Next video** on the mix channel skips the current video and continues with the next video of
   the rotation; the RTSP stream stays connected and clients keep playing without reconnecting.
+- **Repeat** (toggle next to Next video) loops the current mix video until switched off; the
+  stream stays connected, the rotation pauses and resumes afterwards.
 - **Next site** on the mix channel jumps to the next active site immediately while the mix is
   running; the RTSP stream stays connected and clients keep playing without reconnecting.
 - **Restart mix** restarts the mix channel while it is running.

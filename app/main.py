@@ -37,7 +37,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.7.3"
+APP_VERSION = "1.8.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 
@@ -267,7 +267,7 @@ async def build_status() -> dict[str, Any]:
         mix_status = {
             "name": MIX_STREAM, "kind": "mix", "status": mix_state,
             "current": None, "pending": [], "prefetch": None, "cycle": None, "detail": "", "last_error": "",
-            "played_count": 0, "failed_count": 0,
+            "played_count": 0, "failed_count": 0, "repeat": False,
         }
     mix_info = snap.get(MIX_STREAM, {})
     mix_status["readers"] = int(mix_info.get("readers", 0))
@@ -551,6 +551,14 @@ async def api_mix_next_video() -> dict[str, Any]:
     res = await app.state.manager.skip_to_next_video()
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("detail") or "Nächstes Video nicht möglich")
+    return res
+
+
+@app.post("/api/mix/repeat")
+async def api_mix_repeat(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    res = await app.state.manager.set_mix_repeat(bool(body.get("enabled", False)))
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("detail") or "Wiederholen nicht möglich")
     return res
 
 

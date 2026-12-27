@@ -324,6 +324,11 @@ class StreamWorker:
         self._pick_snapshots: dict[str, tuple[int, str | None, int]] = {}
         self._drop_snaps: list[tuple[int, str | None, int]] = []
         self._last_end_offset = 0.0
+        # Aktuelles Video wiederholen (Loop): nur für den Mix-Kanal.
+        self.repeat_enabled = False
+        self._repeat_synced = False
+        self._repeat_template: Segment | None = None
+        self._repeat_ctl = asyncio.Event()
         self._prepare_cancel = threading.Event()
         self._cleanup_done = False
         self._ffmpeg_lines: deque[str] = deque(maxlen=12)
@@ -345,6 +350,7 @@ class StreamWorker:
             "failed_count": 0,
             "bytes_sent": 0,
             "position": None,
+            "repeat": False,
         }
         self._started_at = time.monotonic()
 
@@ -378,6 +384,8 @@ class StreamWorker:
         """Mix-Stream auf die nächste Seite umschalten, ohne den Publisher zu trennen."""
         if self.kind != "mix":
             return
+        if self.repeat_enabled or self._repeat_synced or self._repeat_template is not None:
+            self._clear_repeat_state()
         self._switch_mode = "site"
         self._switch_target = site_id
         self._epoch += 1
@@ -395,6 +403,8 @@ class StreamWorker:
         """Aktuelles Mix-Video überspringen und mit dem nächsten der Rotation weitermachen (Stream bleibt an)."""
         if self.kind != "mix":
             return
+        if self.repeat_enabled or self._repeat_synced or self._repeat_template is not None:
+            self._clear_repeat_state()
         self._switch_mode = "video"
         self._switch_target = None
         self._epoch += 1
@@ -404,6 +414,49 @@ class StreamWorker:
             self._drop_snaps = []
         self.skip_event.set()
         log.info("[%s] Nächstes Video angefordert", self.name)
+
+    def can_repeat(self) -> bool:
+        if self.kind != "mix":
+            return False
+        if self.repeat_enabled:
+            return True
+        seg = self._writing_seg
+        return bool(seg is not None and not seg.info.get("system"))
+
+    def _clear_repeat_state(self) -> None:
+        """Wiederholungsmodus beenden/aufräumen (Vorlage und Wiederholungssegmente entfernen)."""
+        self.repeat_enabled = False
+        self.state["repeat"] = False
+        self._repeat_synced = False
+        self._repeat_ctl.clear()
+        tmpl = self._repeat_template
+        self._repeat_template = None
+        if tmpl is not None:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(tmpl.ts_path)
+
+    def set_repeat(self, enabled: bool) -> bool:
+        """Aktuelles Mix-Video wiederholen ein-/ausschalten (Loop bis ausgeschaltet wird)."""
+        if self.kind != "mix":
+            return False
+        if enabled:
+            if self.repeat_enabled:
+                return True
+            seg = self._writing_seg
+            if seg is None or seg.info.get("system"):
+                return False
+            self.repeat_enabled = True
+            self.state["repeat"] = True
+            self._repeat_ctl.set()
+            log.info("[%s] Wiederholen aktiviert: %s", self.name, (seg.info.get("title") or "")[:70])
+            return True
+        if not self.repeat_enabled and not self._repeat_synced and self._repeat_template is None:
+            return True
+        self.repeat_enabled = False
+        self.state["repeat"] = False
+        self._repeat_ctl.set()
+        log.info("[%s] Wiederholen deaktiviert", self.name)
+        return True
 
     # ------------------------------------------------------------------ Lebenszyklus
     async def _run_guarded(self) -> None:
@@ -564,6 +617,13 @@ class StreamWorker:
                 # Sicherheitsnetz: veraltetes Segment verwerfen, falls der Wechsel gerade beginnt.
                 self._discard_segment(seg)
                 continue
+            if seg.info.get("repeat_copy") and not self.repeat_enabled:
+                self._discard_segment(seg)
+                continue
+            if self.repeat_enabled and not seg.info.get("system") and not seg.info.get("repeat_copy"):
+                # Rotation ist pausiert (Wiederholen): alte Vorschau-Segmente verwerfen.
+                self._drop_segment(seg)
+                continue
             if self.pending_infos and not seg.info.get("system"):
                 self.pending_infos.popleft()
             if seg.uid:
@@ -609,12 +669,35 @@ class StreamWorker:
             if seg.uid:
                 self.held.discard(seg.uid)
                 self.scheduler.release(seg.uid)
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(seg.ts_path)
+            if self.repeat_enabled and not seg.info.get("system") and not seg.info.get("repeat_copy"):
+                # Originalvideo als Vorlage für die Wiederholungen behalten.
+                self._adopt_repeat_template(seg)
+            else:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(seg.ts_path)
             if not ok:
                 if self.stop_event.is_set():
                     break
                 raise PublisherStopped("Publisher hat das nächste Segment nicht angenommen")
+
+    def _adopt_repeat_template(self, seg: Segment) -> None:
+        src = Path(seg.ts_path)
+        dst = self.cache_dir / "seg" / "repeat-template.ts"
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            old = self._repeat_template
+            if old is not None and Path(old.ts_path) != dst:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(old.ts_path)
+            os.replace(src, dst)
+        except Exception as exc:
+            log.warning("[%s] Wiederholen: Vorlage konnte nicht behalten werden (%s)", self.name, exc)
+            return
+        self._repeat_template = Segment(
+            uid="", info=dict(seg.info), ts_path=str(dst),
+            duration=seg.duration, next_offset=seg.next_offset,
+        )
+        self._repeat_ctl.set()
 
     async def _send_file(self, path: str | Path, allow_switch_abort: bool = False) -> bool:
         proc = self.proc
@@ -650,7 +733,11 @@ class StreamWorker:
             self.mix_site_id = site_id
             self.mix_videos_on_site = count
 
-    async def _retime_segment(self, seg: Segment, new_offset: float) -> Segment:
+    async def _retime_segment(
+        self, seg: Segment, new_offset: float,
+        keep_src: bool = False, info_extra: dict[str, Any] | None = None,
+        new_uid: str | None = None,
+    ) -> Segment:
         """Bereits remuxtes Segment per Copy-Remux auf die neue Zeitachse setzen."""
         src = Path(seg.ts_path)
         out = src.parent / f"retime-{time.time_ns()}.ts"
@@ -694,14 +781,18 @@ class StreamWorker:
         except Exception:
             pass
         info = dict(seg.info)
+        if info_extra:
+            info.update(info_extra)
         info["offset"] = round(new_offset, 2)
         info["start_pts"] = round(new_offset, 2)
         info["size"] = out.stat().st_size
         info["duration"] = round(dur, 2)
-        with contextlib.suppress(FileNotFoundError):
-            src.unlink()
+        if not keep_src:
+            with contextlib.suppress(FileNotFoundError):
+                src.unlink()
         return Segment(
-            uid=seg.uid, info=info, ts_path=str(out), duration=dur,
+            uid=seg.uid if new_uid is None else new_uid,
+            info=info, ts_path=str(out), duration=dur,
             next_offset=new_offset + dur + GAP,
         )
 
@@ -711,6 +802,8 @@ class StreamWorker:
             await asyncio.wait_for(self._switch_ack.wait(), timeout=8.0)
         except asyncio.TimeoutError:
             log.warning("[%s] Wechsel: Consumer hat nicht rechtzeitig bestätigt", self.name)
+        if self.repeat_enabled or self._repeat_synced or self._repeat_template is not None:
+            self._clear_repeat_state()
         mode = self._switch_mode or "site"
         target = self._switch_target
         queued: list[Segment] = []
@@ -724,7 +817,7 @@ class StreamWorker:
             # Das älteste bereits vorbereitete echte Video ist das nächste Video –
             # es wird auf die neue Zeitachse gesetzt und direkt weiterverwendet.
             for idx, qseg in enumerate(queued):
-                if not qseg.info.get("system"):
+                if not qseg.info.get("system") and not qseg.info.get("repeat_copy"):
                     keep = queued.pop(idx)
                     break
         for qseg in queued:
@@ -778,10 +871,95 @@ class StreamWorker:
         name = (self.store.get_site(target) or {}).get("name", target) if target else ""
         log.info("[%s] Seitenwechsel ohne Stream-Neustart: %s", self.name, name)
 
+    async def _enter_repeat(self) -> None:
+        """Wiederholungsmodus starten: Rotation pausieren, wartende Vorschau-Videos zurückgeben."""
+        while True:
+            try:
+                seg = self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            self._drop_segment(seg)
+        self._restore_snapshots(self._drop_snaps)
+        self._drop_snaps = []
+        self.pending_infos.clear()
+        self._repeat_synced = True
+        self._repeat_ctl.clear()
+        self._set_prefetch(None)
+        self.state["detail"] = ""
+        log.info("[%s] Wiederholen aktiv – Rotation pausiert", self.name)
+
+    def _leave_repeat(self) -> None:
+        """Wiederholungsmodus beenden: Vorlage/Wiederholungssegmente entfernen, Rotation fortsetzen."""
+        self._clear_repeat_state()
+        while True:
+            try:
+                seg = self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            self._discard_segment(seg)
+        self.pending_infos.clear()
+        cur = self._writing_seg
+        self.next_offset = cur.next_offset if cur is not None else self._last_end_offset
+        self._set_prefetch(None)
+        log.info("[%s] Wiederholen aus – Rotation läuft weiter", self.name)
+
+    async def _repeat_step(self) -> None:
+        """Nächstes Wiederholungssegment (gleiches Video, neue Zeitachse) vorbereiten."""
+        if self.skip_event.is_set():
+            return
+        # Immer nur ein Wiederholungssegment vorausplanen (spart Plattenplatz bei großen Videos).
+        if not self.queue.empty():
+            await self._sleep(0.15)
+            return
+        template = self._repeat_template
+        if template is None:
+            self._repeat_ctl.clear()
+            if self.repeat_enabled and self._repeat_template is None and not self.skip_event.is_set():
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self._repeat_ctl.wait(), timeout=0.2)
+            return
+        if not Path(template.ts_path).exists():
+            self._repeat_template = None
+            return
+        self._remuxing = True
+        try:
+            offset = self.next_offset
+            try:
+                rep = await self._retime_segment(
+                    template, offset, keep_src=True,
+                    info_extra={"repeat_copy": True}, new_uid="",
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("[%s] Wiederholen: Segment konnte nicht erzeugt werden (%s)", self.name, exc)
+                await asyncio.sleep(0.5)
+                return
+            if (not self.repeat_enabled or self._repeat_template is not template
+                    or self.skip_event.is_set()):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(rep.ts_path)
+                return
+            self.next_offset = rep.next_offset
+            self.queue.put_nowait(rep)
+            self.pending_infos.append(dict(rep.info))
+            while len(self.pending_infos) > 6:
+                self.pending_infos.popleft()
+        finally:
+            self._remuxing = False
+
     async def _producer_loop(self) -> None:
         while not self.stop_event.is_set():
             if self.skip_event.is_set():
                 await self._apply_switch()
+                continue
+            if self.repeat_enabled:
+                if not self._repeat_synced:
+                    await self._enter_repeat()
+                await self._repeat_step()
+                continue
+            if self._repeat_synced or self._repeat_template is not None:
+                self._leave_repeat()
                 continue
             # Warten, falls die Warteschlange voll ist
             if self.queue.full():
@@ -822,20 +1000,26 @@ class StreamWorker:
             self._prepare_cancel.clear()
             prepare_task = asyncio.create_task(self._prepare(item, site))
             skip_task = asyncio.create_task(self.skip_event.wait())
+            repeat_task = asyncio.create_task(self._repeat_ctl.wait())
             try:
                 done, _ = await asyncio.wait(
-                    {prepare_task, skip_task}, return_when=asyncio.FIRST_COMPLETED,
+                    {prepare_task, skip_task, repeat_task}, return_when=asyncio.FIRST_COMPLETED,
                 )
             except asyncio.CancelledError:
                 self._prepare_cancel.set()
-                for task in (prepare_task, skip_task):
+                for task in (prepare_task, skip_task, repeat_task):
                     if not task.done():
                         task.cancel()
                 with contextlib.suppress(BaseException):
-                    await asyncio.gather(prepare_task, skip_task, return_exceptions=True)
+                    await asyncio.gather(prepare_task, skip_task, repeat_task, return_exceptions=True)
                 raise
-            if skip_task in done:
-                # Wechsel: laufende Vorbereitung abbrechen, noch nicht gesendetes Video zurückgeben.
+            if skip_task in done or repeat_task in done:
+                for task in (skip_task, repeat_task):
+                    if not task.done():
+                        task.cancel()
+                with contextlib.suppress(BaseException):
+                    await asyncio.gather(skip_task, repeat_task, return_exceptions=True)
+                # Wechsel/Wiederholen: laufende Vorbereitung abbrechen, noch nicht gesendetes Video zurückgeben.
                 self._prepare_cancel.set()
                 if not prepare_task.done():
                     prepare_task.cancel()
@@ -866,9 +1050,10 @@ class StreamWorker:
                 self.held.discard(item.uid)
                 self._set_prefetch(None)
                 continue
-            skip_task.cancel()
+            for task in (skip_task, repeat_task):
+                task.cancel()
             with contextlib.suppress(BaseException):
-                await skip_task
+                await asyncio.gather(skip_task, repeat_task, return_exceptions=True)
             try:
                 seg = prepare_task.result()
             except asyncio.CancelledError:
@@ -892,10 +1077,10 @@ class StreamWorker:
             if self.skip_event.is_set():
                 self._drop_segment(seg)
                 continue
-            # Segment in die Warteschlange geben (mit Stop-/Wechsel-Prüfung)
+            # Segment in die Warteschlange geben (mit Stop-/Wechsel-/Wiederholen-Prüfung)
             queued = False
             while not self.stop_event.is_set():
-                if self.skip_event.is_set():
+                if self.skip_event.is_set() or self.repeat_enabled:
                     break
                 try:
                     self.queue.put_nowait(seg)
@@ -905,7 +1090,7 @@ class StreamWorker:
                     await self._sleep(0.15)
             if not queued:
                 self._drop_segment(seg)
-                if self.skip_event.is_set() and not self.stop_event.is_set():
+                if (self.skip_event.is_set() or self.repeat_enabled) and not self.stop_event.is_set():
                     continue
                 return
             self.pending_infos.append(dict(seg.info))
@@ -2378,6 +2563,17 @@ class WorkerManager:
                 return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
             worker.request_next_video()
             return {"ok": True, "seamless": True}
+
+    async def set_mix_repeat(self, enabled: bool) -> dict[str, Any]:
+        """Aktuelles Mix-Video wiederholen (Loop) ein-/ausschalten."""
+        async with self._lock:
+            worker = self.workers.get(MIX_STREAM)
+            if worker is None or not worker.is_running():
+                return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
+            if enabled and not worker.can_repeat():
+                return {"ok": False, "detail": "Kein laufendes Video zum Wiederholen."}
+            worker.set_repeat(bool(enabled))
+            return {"ok": True, "enabled": bool(worker.repeat_enabled)}
 
     async def skip_site_video(self, path: str) -> bool:
         """Aktuelles Video eines Seitenkanals überspringen (Neustart dieses Streams)."""
