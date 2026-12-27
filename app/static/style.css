@@ -303,6 +303,7 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 .pending li { color: var(--text); overflow-wrap: anywhere; }
 .pending li .p-site { color: var(--muted); font-size: 0.75rem; margin-right: 5px; }
 .pending li .p-state { color: var(--muted); font-size: 0.75rem; }
+.pending li .p-dur { color: var(--muted); font-size: 0.75rem; margin-left: 5px; white-space: nowrap; }
 .pending li .p-check { color: #6ee7b7; font-weight: 700; margin-left: 5px; }
 .pending li.pending-prep { color: var(--muted); font-style: italic; }
 

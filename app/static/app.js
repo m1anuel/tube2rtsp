@@ -873,6 +873,11 @@
     const items = [];
     const upcoming = Array.isArray(mt.upcoming) ? mt.upcoming : (mt.pending || []);
     upcoming.forEach((p) => {
+      let dur = '';
+      if (p.duration !== null && p.duration !== undefined && p.duration !== '') {
+        const dtxt = typeof p.duration === 'number' ? fmtDur(p.duration) : String(p.duration).replace(/\s+/g, ' ').trim();
+        if (dtxt) dur = ` <span class="p-dur">${esc(dtxt)}</span>`;
+      }
       let state = '';
       if (p.state === 'preparing') {
         const pct = (p.pct !== null && p.pct !== undefined) ? ` ${p.pct} %` : ' …';
@@ -880,7 +885,7 @@
       } else {
         state = ` <span class="p-check" title="${esc(t('pending_ready'))}" aria-label="${esc(t('pending_ready'))}">✓</span>`;
       }
-      items.push(`<li><span class="p-site">${esc(p.site_name || '')}</span>${esc(p.title || '')}${state}</li>`);
+      items.push(`<li><span class="p-site">${esc(p.site_name || '')}</span>${esc(p.title || '')}${dur}${state}</li>`);
     });
     if (!items.length && mt.prefetch && mt.prefetch.title) {
       const pf = mt.prefetch;
