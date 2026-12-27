@@ -1155,6 +1155,11 @@ class StreamWorker:
             reencoded = True
         seg_dir = self.cache_dir / "seg"
         seg_dir.mkdir(parents=True, exist_ok=True)
+        # Jedes Segment braucht eine eigene Datei: der Producer remuxt oft schon das
+        # nächste Video, während der Consumer das aktuelle Segment noch an den
+        # Publisher sendet. Gleiche Dateinamen würden die laufende Wiedergabe
+        # überschreiben (Ruckler/Bild-/Tonfehler).
+        self.seq += 1
         seg_path = seg_dir / f"seg-{self.seq:06d}.ts"
 
         # Audio: TS-kompatible Codecs (AAC/MP3/AC3) unverändert kopieren – das ist
