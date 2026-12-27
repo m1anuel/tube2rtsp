@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
 import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import adapters
@@ -37,9 +38,10 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.16.1"
+APP_VERSION = "1.17.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
+HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
 
 
 # ============================================================================ Validierung
@@ -358,6 +360,52 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/player")
+async def player() -> FileResponse:
+    """Minimaler Vollbild-Player (HLS) für iOS Safari & Co. mit 'Nächstes Video'-Button."""
+    return FileResponse(STATIC_DIR / "player.html", headers={"Cache-Control": "no-store"})
+
+
+@app.api_route("/hls/{path:path}", methods=["GET", "HEAD"])
+async def hls_proxy(path: str, request: Request) -> StreamingResponse:
+    """MediaMTX-HLS (nur lokal) über den WebUI-Port erreichbar machen."""
+    url = f"{HLS_UPSTREAM}/{path}"
+    if request.url.query:
+        url += "?" + request.url.query
+    client = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=3.0), follow_redirects=False)
+    headers: dict[str, str] = {}
+    for k in ("range", "if-none-match", "if-modified-since"):
+        if k in request.headers:
+            headers[k] = request.headers[k]
+    try:
+        upstream = await client.send(client.build_request(request.method, url, headers=headers), stream=True)
+    except Exception as exc:
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"HLS nicht erreichbar: {exc}") from exc
+    out_headers: dict[str, str] = {}
+    for k in (
+        "content-type", "content-length", "cache-control", "etag", "last-modified",
+        "accept-ranges", "content-range",
+    ):
+        if k in upstream.headers:
+            out_headers[k] = upstream.headers[k]
+
+    async def body():
+        try:
+            async for chunk in upstream.aiter_raw():
+                yield chunk
+        finally:
+            with contextlib.suppress(Exception):
+                await upstream.aclose()
+            with contextlib.suppress(Exception):
+                await client.aclose()
+
+    return StreamingResponse(
+        body(), status_code=upstream.status_code, headers=out_headers,
+        media_type=upstream.headers.get("content-type"),
+    )
 
 
 @app.get("/favicon.ico")

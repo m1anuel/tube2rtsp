@@ -251,7 +251,14 @@ rtsp: yes
 rtspTransports: [tcp, udp]
 rtspAddress: :{RTSP_PORT}
 rtmp: no
-hls: no
+hls: yes
+hlsAddress: 127.0.0.1:8888
+hlsAllowOrigin: '*'
+hlsVariant: lowLatency
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsSegmentMaxSize: 50MB
 webrtc: no
 srt: no
 moq: no

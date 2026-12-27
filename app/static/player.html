@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="tube2rtsp">
+  <title>tube2rtsp Player</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; height: 100dvh;
+      background: #000; color: #fff; overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      overscroll-behavior: none; touch-action: manipulation;
+    }
+    #player {
+      position: fixed; inset: 0; width: 100vw; height: 100dvh;
+      background: #000; object-fit: contain; display: block;
+    }
+    #topbar {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 5;
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+      padding: calc(10px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 14px calc(12px + env(safe-area-inset-left));
+      background: linear-gradient(180deg, rgba(0,0,0,.72) 0%, rgba(0,0,0,.35) 60%, rgba(0,0,0,0) 100%);
+      pointer-events: none; transition: opacity .25s ease;
+    }
+    #topbar.hidden { opacity: 0; visibility: hidden; }
+    #topbar > * { pointer-events: auto; }
+    #meta { min-width: 0; flex: 1 1 auto; padding-top: 4px; text-shadow: 0 1px 6px rgba(0,0,0,.9); }
+    #site { font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #c4b5fd; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #title { font-size: .95rem; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    #nextBtn {
+      appearance: none; border: none; cursor: pointer; flex: none;
+      display: inline-flex; align-items: center; gap: 8px;
+      min-height: 50px; padding: 12px 18px; border-radius: 999px;
+      background: linear-gradient(135deg, #a855f7 0%, #ec4899 100%);
+      color: #fff; font-family: inherit; font-size: 1rem; font-weight: 700;
+      box-shadow: 0 10px 26px rgba(0,0,0,.45);
+      white-space: nowrap; touch-action: manipulation;
+    }
+    #nextBtn:active { transform: translateY(1px); filter: brightness(1.08); }
+    #nextBtn:disabled { opacity: .55; }
+    #nextBtn svg { width: 20px; height: 20px; }
+    #startOverlay {
+      position: fixed; inset: 0; z-index: 10; cursor: pointer;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+      padding: calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+      background: radial-gradient(circle at 50% 40%, rgba(168,85,247,.28), rgba(0,0,0,.88) 65%);
+      text-align: center;
+    }
+    #startOverlay.hidden { display: none; }
+    .big-play {
+      width: 88px; height: 88px; border-radius: 50%;
+      display: grid; place-items: center; padding-left: 6px;
+      background: linear-gradient(135deg, #a855f7 0%, #ec4899 100%);
+      box-shadow: 0 12px 40px rgba(168, 85, 247, .5);
+      font-size: 36px; color: #fff;
+    }
+    #startText { font-size: 1.1rem; font-weight: 700; }
+    #startHint { font-size: .82rem; color: #94a3b8; max-width: 340px; line-height: 1.4; }
+    #statusMsg {
+      position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom));
+      transform: translateX(-50%); z-index: 6;
+      background: rgba(0, 0, 0, .72); color: #e2e8f0;
+      font-size: .82rem; padding: 9px 14px; border-radius: 999px;
+      border: 1px solid rgba(255,255,255,.14); white-space: nowrap;
+      opacity: 0; transition: opacity .2s ease; pointer-events: none;
+    }
+    #statusMsg.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <video id="player" playsinline webkit-playsinline controls preload="none"></video>
+
+  <div id="topbar" class="hidden">
+    <div id="meta">
+      <div id="site"></div>
+      <div id="title"></div>
+    </div>
+    <button id="nextBtn" type="button" aria-label="Nächstes Video">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.5 5.5v13l9-6.5-9-6.5z"/><path d="M15 5h2.6v14H15z"/></svg>
+      <span id="nextLabel">Nächstes Video</span>
+    </button>
+  </div>
+
+  <div id="startOverlay" role="button" tabindex="0">
+    <div class="big-play" aria-hidden="true">▶</div>
+    <div id="startText">Tippen zum Starten</div>
+    <div id="startHint">Stream wird geladen und im Vollbild geöffnet.</div>
+  </div>
+
+  <div id="statusMsg" role="status" aria-live="polite"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+  <script>
+  (() => {
+    'use strict';
+    const params = new URLSearchParams(location.search);
+    const streamName = params.get('stream') || 'mix';
+    const isMix = streamName === 'mix';
+    let lang = 'de';
+    try { lang = localStorage.getItem('tube2rtsp_lang') || 'de'; } catch (e) { /* ignore */ }
+    if (params.get('lang') === 'en' || params.get('lang') === 'de') lang = params.get('lang');
+    const TXT = {
+      de: {
+        next: 'Nächstes Video',
+        start: 'Tippen zum Starten',
+        hint: 'Stream wird geladen und im Vollbild geöffnet.',
+        switching: 'Wechsle Video …',
+        switched: 'Nächstes Video',
+        nextFailed: 'Wechsel fehlgeschlagen',
+        reconnect: 'Verbinde neu …',
+        waiting: 'Warte auf Video …',
+      },
+      en: {
+        next: 'Next video',
+        start: 'Tap to start',
+        hint: 'Loading stream and opening in fullscreen.',
+        switching: 'Switching video …',
+        switched: 'Next video',
+        nextFailed: 'Switch failed',
+        reconnect: 'Reconnecting …',
+        waiting: 'Waiting for video …',
+      },
+    };
+    const t = (k) => (TXT[lang] && TXT[lang][k]) || TXT.de[k];
+    document.documentElement.lang = lang;
+    document.getElementById('startText').textContent = t('start');
+    document.getElementById('startHint').textContent = t('hint');
+    document.getElementById('nextLabel').textContent = t('next');
+    document.getElementById('nextBtn').setAttribute('aria-label', t('next'));
+
+    const video = document.getElementById('player');
+    const topbar = document.getElementById('topbar');
+    const overlay = document.getElementById('startOverlay');
+    const nextBtn = document.getElementById('nextBtn');
+    const titleEl = document.getElementById('title');
+    const siteEl = document.getElementById('site');
+    const statusEl = document.getElementById('statusMsg');
+    const hlsUrl = `/hls/${encodeURIComponent(streamName)}/index.m3u8`;
+
+    let hls = null;
+    let started = false;
+    let retryTimer = null;
+    let statusTimer = null;
+
+    function showStatus(msg, ms = 1600) {
+      statusEl.textContent = msg;
+      statusEl.classList.add('show');
+      clearTimeout(statusTimer);
+      if (ms > 0) statusTimer = setTimeout(() => statusEl.classList.remove('show'), ms);
+    }
+
+    function teardownPlayer() {
+      if (hls) {
+        try { hls.destroy(); } catch (e) { /* ignore */ }
+        hls = null;
+      }
+    }
+
+    function setupPlayer() {
+      if (!started) return;
+      teardownPlayer();
+      const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
+      if (nativeHls) {
+        // iOS Safari / macOS Safari: natives HLS
+        video.src = hlsUrl + '?t=' + Date.now();
+        video.play().catch(() => {});
+        return;
+      }
+      if (window.Hls && window.Hls.isSupported()) {
+        hls = new window.Hls({
+          lowLatencyMode: true,
+          liveSyncDurationCount: 3,
+          manifestLoadingMaxRetry: 20,
+          levelLoadingMaxRetry: 20,
+          fragLoadingMaxRetry: 20,
+        });
+        hls.loadSource(hlsUrl);
+        hls.attachMedia(video);
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
+        hls.on(window.Hls.Events.ERROR, (_ev, data) => {
+          if (!data || !data.fatal) return;
+          showStatus(t('reconnect'), 1800);
+          clearTimeout(retryTimer);
+          retryTimer = setTimeout(setupPlayer, 1800);
+        });
+        return;
+      }
+      // Fallback: nativer Versuch
+      video.src = hlsUrl + '?t=' + Date.now();
+      video.play().catch(() => {});
+    }
+
+    video.addEventListener('error', () => {
+      if (!started) return;
+      showStatus(t('reconnect'), 1800);
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => { setupPlayer(); }, 1800);
+    });
+
+    function requestFullscreenSafe() {
+      const el = document.documentElement;
+      const rf = el.requestFullscreen || el.webkitRequestFullscreen || el.webkitRequestFullScreen;
+      if (!rf) return;
+      try {
+        const p = rf.call(el);
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (e) { /* iOS Safari ohne Element-Fullscreen: Seite füllt bereits den Viewport */ }
+    }
+
+    function startPlayback() {
+      if (started) return;
+      started = true;
+      overlay.classList.add('hidden');
+      topbar.classList.remove('hidden');
+      setupPlayer();
+      requestFullscreenSafe();
+      try { video.play().catch(() => {}); } catch (e) { /* ignore */ }
+    }
+    overlay.addEventListener('click', startPlayback);
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startPlayback(); }
+    });
+
+    let busy = false;
+    nextBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (busy) return;
+      busy = true;
+      nextBtn.disabled = true;
+      showStatus(t('switching'), 0);
+      try {
+        const url = isMix ? '/api/mix/next-video' : `/api/streams/${encodeURIComponent(streamName)}/skip`;
+        const res = await fetch(url, { method: 'POST' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        showStatus(t('switched'), 1200);
+      } catch (err) {
+        showStatus(t('nextFailed'), 2400);
+      } finally {
+        setTimeout(() => { busy = false; nextBtn.disabled = false; }, 700);
+      }
+      refreshMeta();
+    });
+
+    async function refreshMeta() {
+      try {
+        const res = await fetch('/api/status', { cache: 'no-store' });
+        if (!res.ok) return;
+        const st = await res.json();
+        let cur = null;
+        let site = '';
+        if (isMix) {
+          cur = (st.mix && st.mix.current) || null;
+          site = (cur && cur.site_name && !cur.system) ? cur.site_name : 'Mix';
+        } else {
+          const s = (st.sites || []).find((x) => x.path === streamName);
+          cur = s && s.stream ? s.stream.current : null;
+          site = (s && s.name) || streamName;
+        }
+        if (cur && !cur.system && cur.title) {
+          titleEl.textContent = cur.title;
+          siteEl.textContent = site;
+        } else {
+          titleEl.textContent = t('waiting');
+          siteEl.textContent = site;
+        }
+      } catch (e) { /* ignore */ }
+    }
+    setInterval(refreshMeta, 2000);
+    refreshMeta();
+
+    // Doppeltipp-Zoom verhindern
+    document.addEventListener('gesturestart', (e) => e.preventDefault());
+  })();
+  </script>
+</body>
+</html>

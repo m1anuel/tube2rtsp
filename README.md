@@ -12,6 +12,9 @@ preloading, and logs.
   connected viewers.
 - **Per-site channels** at `rtsp://<host>:<rtsp-port>/site-<slug>`: start on demand when a client
   connects and stop automatically after a configurable grace period without viewers.
+- **Fullscreen web player** at `http://<host>:<web-port>/player` (optionally `?stream=site-<slug>`):
+  HLS playback optimized for iOS Safari with a large "Next video" button; low CPU (remux only,
+  no transcoding). The HLS stream is proxied through the web UI port (no extra port needed).
 - **Web UI** at `http://<host>:<web-port>/`: add, edit, remove, reorder, enable, and test sites;
   choose sort orders and videos per site; view live status and logs. Available in German and
   English via the flag switcher in the top bar (choice is stored in the browser).
