@@ -155,6 +155,7 @@
         hint: 'Stream wird geladen und im Vollbild geöffnet.',
         hintIphone: 'Tippen zum Starten. Tipp: Über „Teilen“ → „Zum Home-Bildschirm“ startet der Player ohne Safari-Leisten.',
         switching: 'Wechsle Video …',
+        switchingReady: 'Wechsle, sobald das Video bereit ist …',
         switched: 'Nächstes Video',
         nextFailed: 'Wechsel fehlgeschlagen',
         reconnect: 'Verbinde neu …',
@@ -168,6 +169,7 @@
         hint: 'Loading stream and opening in fullscreen.',
         hintIphone: 'Tap to start. Tip: Share → Add to Home Screen opens the player without Safari bars.',
         switching: 'Switching video …',
+        switchingReady: 'Switching as soon as the next video is ready …',
         switched: 'Next video',
         nextFailed: 'Switch failed',
         reconnect: 'Reconnecting …',
@@ -474,7 +476,10 @@
         const res = await fetch(url, { method: 'POST' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         // Warten, bis der neue Titel/Startzeitpunkt im Status sichtbar ist.
-        const deadline = Date.now() + 8000;
+        // Läuft das aktuelle Video weiter, während das nächste noch vorbereitet wird,
+        // bleibt der Player auf dem aktuellen Video und zeigt den Wartestatus.
+        const deadline = Date.now() + 120000;
+        let waitingShown = false;
         while (Date.now() < deadline) {
           await sleep(250);
           try {
@@ -484,6 +489,11 @@
             if (key && key !== prevKey) {
               changed = true;
               break;
+            }
+            const pending = isMix ? !!(st.mix && st.mix.switch_pending) : false;
+            if (pending && !waitingShown) {
+              waitingShown = true;
+              showStatus(t('switchingReady'), 0);
             }
           } catch (err) { /* ignore */ }
         }
