@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=16">
+  <link rel="stylesheet" href="/static/style.css?v=17">
 </head>
 <body>
   <header class="topbar">
@@ -44,7 +44,7 @@
             <svg viewBox="0 0 20 14" aria-hidden="true"><rect width="20" height="14" fill="#012169"/><path d="M0 0l20 14M20 0L0 14" stroke="#fff" stroke-width="3"/><path d="M0 0l20 14M20 0L0 14" stroke="#C8102E" stroke-width="1.2"/><path d="M10 0v14M0 7h20" stroke="#fff" stroke-width="4.5"/><path d="M10 0v14M0 7h20" stroke="#C8102E" stroke-width="2.6"/></svg>
           </button>
         </div>
-        <a class="btn btn-ghost btn-small" href="#logs-card" data-i18n="nav_logs">Logs</a>
+        <span id="app-version" class="version-tag" title="tube2rtsp"></span>
       </div>
     </div>
   </header>
@@ -183,7 +183,7 @@
     </section>
 
     <footer class="footer">
-      <span>tube2rtsp <span id="app-version"></span> · RTSP-Server: MediaMTX · Playout: ffmpeg</span>
+      <span>tube2rtsp · RTSP-Server: MediaMTX · Playout: ffmpeg</span>
       <span data-i18n="footer_note">Nur für Quellen nutzen, deren Nutzung/Weitergabe im eigenen Netzwerk erlaubt ist.</span>
     </footer>
   </main>
@@ -207,6 +207,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>
