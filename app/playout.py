@@ -2557,7 +2557,7 @@ class PreloadManager:
                     progress_cb(entry)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(entry.done_event.wait(), timeout=0.5)
-        if entry.state == "ready" and entry.media_path:
+        if entry.state == "ready" and (entry.media_path or entry.norm_ts):
             entry.claimed = True
             return entry
         raise RuntimeError(entry.error or "Vorladen fehlgeschlagen")
