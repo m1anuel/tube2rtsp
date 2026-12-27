@@ -75,7 +75,7 @@
   </style>
 </head>
 <body>
-  <video id="player" playsinline webkit-playsinline controls preload="none"></video>
+  <video id="player" playsinline webkit-playsinline controls preload="auto"></video>
 
   <div id="topbar" class="hidden">
     <div id="meta">
@@ -148,6 +148,8 @@
     let started = false;
     let retryTimer = null;
     let statusTimer = null;
+    let lastTime = 0;
+    let lastAdvance = Date.now();
 
     function showStatus(msg, ms = 1600) {
       statusEl.textContent = msg;
@@ -167,15 +169,18 @@
       if (!started) return;
       teardownPlayer();
       const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
+      lastAdvance = Date.now();
       if (nativeHls) {
-        // iOS Safari / macOS Safari: natives HLS
+        // iOS Safari / macOS Safari: natives HLS (Standard-FMP4, kein LL-HLS)
         video.src = hlsUrl + '?t=' + Date.now();
-        video.play().catch(() => {});
+        try { video.load(); } catch (e) { /* ignore */ }
+        const p = video.play();
+        if (p && p.catch) p.catch(() => {});
         return;
       }
       if (window.Hls && window.Hls.isSupported()) {
         hls = new window.Hls({
-          lowLatencyMode: true,
+          lowLatencyMode: false,
           liveSyncDurationCount: 3,
           manifestLoadingMaxRetry: 20,
           levelLoadingMaxRetry: 20,
@@ -183,7 +188,10 @@
         });
         hls.loadSource(hlsUrl);
         hls.attachMedia(video);
-        hls.on(window.Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+          const p = video.play();
+          if (p && p.catch) p.catch(() => {});
+        });
         hls.on(window.Hls.Events.ERROR, (_ev, data) => {
           if (!data || !data.fatal) return;
           showStatus(t('reconnect'), 1800);
@@ -194,7 +202,8 @@
       }
       // Fallback: nativer Versuch
       video.src = hlsUrl + '?t=' + Date.now();
-      video.play().catch(() => {});
+      const p = video.play();
+      if (p && p.catch) p.catch(() => {});
     }
 
     video.addEventListener('error', () => {
@@ -203,6 +212,21 @@
       clearTimeout(retryTimer);
       retryTimer = setTimeout(() => { setupPlayer(); }, 1800);
     });
+    video.addEventListener('timeupdate', () => {
+      if (video.currentTime !== lastTime) {
+        lastTime = video.currentTime;
+        lastAdvance = Date.now();
+      }
+    });
+    // Standbild-/Hänger-Erkennung (z. B. iOS nach Netzwerkwechsel)
+    setInterval(() => {
+      if (!started || video.paused) return;
+      if (video.readyState < 3 && Date.now() - lastAdvance > 9000) {
+        lastAdvance = Date.now();
+        showStatus(t('reconnect'), 1600);
+        setupPlayer();
+      }
+    }, 2000);
 
     function requestFullscreenSafe() {
       const el = document.documentElement;
@@ -219,9 +243,14 @@
       started = true;
       overlay.classList.add('hidden');
       topbar.classList.remove('hidden');
+      video.muted = false;
+      video.volume = 1;
       setupPlayer();
       requestFullscreenSafe();
-      try { video.play().catch(() => {}); } catch (e) { /* ignore */ }
+      try {
+        const p = video.play();
+        if (p && p.catch) p.catch(() => {});
+      } catch (e) { /* ignore */ }
     }
     overlay.addEventListener('click', startPlayback);
     overlay.addEventListener('keydown', (e) => {
