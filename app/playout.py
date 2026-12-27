@@ -122,6 +122,79 @@ SLATE_TITLES = {"title": "Warte auf nächstes Video …", "system": True}
 FFMPEG_WARN_WORDS = ("error", "failed", "invalid", "unable", "cannot", "refused", "broken", "timestamp", "non-monotonous")
 
 
+async def measure_loudness(path: str | Path) -> tuple[float | None, float | None]:
+    """Integrierte Lautheit (LUFS) und True Peak (dBTP) per EBU R128 messen."""
+    cmd = [
+        FFMPEG, "-hide_banner", "-nostdin", "-i", str(path), "-vn", "-sn", "-dn",
+        "-af", "ebur128=peak=true:framelog=-8", "-f", "null", "-",
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        try:
+            _, err = await asyncio.wait_for(proc.communicate(), timeout=300.0)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(BaseException):
+                await proc.wait()
+            return None, None
+    except asyncio.CancelledError:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(BaseException):
+                await proc.wait()
+        raise
+    text = err.decode("utf-8", "replace")
+
+    def _last(pat: str) -> float | None:
+        found = re.findall(pat, text)
+        if not found:
+            return None
+        raw = found[-1]
+        if "inf" in raw.lower() or raw.lower() == "nan":
+            return None
+        try:
+            return float(raw)
+        except ValueError:
+            return None
+
+    integrated = _last(r"Integrated loudness:\s*\n\s*I:\s+(-?[\d.]+|-?inf|nan)\s+LUFS")
+    peak = _last(r"True peak:\s*\n\s*Peak:\s+(-?[\d.]+|-?inf|nan)\s+dBFS")
+    return integrated, peak
+
+
+async def loudness_gain_db(name: str, media_path: Path, label: str = "") -> float:
+    """Gain berechnen, um die Lautheit auf LOUDNESS_TARGET_LUFS zu bringen."""
+    integrated, peak = await measure_loudness(media_path)
+    suffix = f" ({label})" if label else ""
+    if integrated is None:
+        log.debug("[%s] Lautheitsmessung ohne Ergebnis%s – Audio unverändert", name, suffix)
+        return 0.0
+    if integrated <= -69.0 and (peak is None or peak <= -60.0):
+        # Praktisch stumm – nicht noch Rauschen hochziehen.
+        return 0.0
+    gain = LOUDNESS_TARGET_LUFS - integrated
+    gain = max(LOUDNESS_MAX_CUT_DB, min(LOUDNESS_MAX_BOOST_DB, gain))
+    gain = round(gain, 2)
+    log.info(
+        "[%s] Lautheit%s: %.1f LUFS, Peak %s → Gain %+.1f dB",
+        name, suffix, integrated,
+        f"{peak:.1f} dBTP" if peak is not None else "?",
+        gain,
+    )
+    return gain
+
+
+def audio_norm_filters(gain_db: float) -> list[str]:
+    filters = [f"volume={gain_db:.2f}dB"]
+    if gain_db > 0.0:
+        filters.append(f"alimiter=limit={LOUDNESS_LIMITER:.3f}:level=disabled:latency=true")
+    return filters
+
+
 @dataclass
 class Segment:
     uid: str
@@ -823,11 +896,13 @@ class StreamWorker:
     async def _retime_segment(
         self, seg: Segment, new_offset: float,
         keep_src: bool = False, info_extra: dict[str, Any] | None = None,
-        new_uid: str | None = None,
+        new_uid: str | None = None, out_dir: Path | None = None,
     ) -> Segment:
         """Bereits remuxtes Segment per Copy-Remux auf die neue Zeitachse setzen."""
         src = Path(seg.ts_path)
-        out = src.parent / f"retime-{time.time_ns()}.ts"
+        target_dir = out_dir or src.parent
+        target_dir.mkdir(parents=True, exist_ok=True)
+        out = target_dir / f"retime-{time.time_ns()}.ts"
         cmd = [
             FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             "-i", str(src),
@@ -1340,7 +1415,6 @@ class StreamWorker:
             try:
                 if entry is not None:
                     # Vorab getestetes und geladenes Video aus dem Preload-Vorrat
-                    media_path = Path(entry.media_path)
                     resolved: ResolvedStream = entry.resolved or ResolvedStream(
                         mode="http", url=item.url, label="Vorrat",
                     )
@@ -1349,6 +1423,9 @@ class StreamWorker:
                         "stage": "remux", "title": item.title, "site_name": item.site_name,
                         "pct": None, "detail": "Vorab geladen – bereite Wiedergabe vor …",
                     })
+                    if entry.norm_ts and Path(entry.norm_ts).exists():
+                        return await self._prepare_preloaded_ts(item, entry)
+                    media_path = Path(entry.media_path)
                 else:
                     self._set_prefetch({
                         "stage": "resolve", "title": item.title, "site_name": item.site_name,
@@ -1379,6 +1456,55 @@ class StreamWorker:
         finally:
             if dl_dir is not None:
                 shutil.rmtree(dl_dir, ignore_errors=True)
+
+    async def _prepare_preloaded_ts(self, item: VideoItem, entry: PreloadEntry) -> Segment:
+        """Bereits normalisiertes Vorrats-TS per Copy-Remux auf die aktuelle Zeitachse setzen."""
+        src = Path(entry.norm_ts)
+        probe = await self._ffprobe_json(src)
+        streams = probe.get("streams") or []
+        vstreams = [
+            s for s in streams
+            if s.get("codec_type") == "video" and not ((s.get("disposition") or {}).get("attached_pic"))
+        ]
+        if not vstreams:
+            raise RuntimeError("Vorbereitetes Vorrats-Segment ohne Videospur")
+        vstream = vstreams[0]
+        astreams = [s for s in streams if s.get("codec_type") == "audio"]
+        try:
+            dur = float((probe.get("format") or {}).get("duration") or vstream.get("duration") or 0.0)
+        except Exception:
+            dur = 0.0
+        resolved = entry.resolved or ResolvedStream(mode="http", url=item.url, label="Vorrat")
+        out_dir = self.cache_dir / "seg"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        self._remuxing = True
+        try:
+            offset = self.next_offset
+            info: dict[str, Any] = {
+                "title": item.title, "site_id": item.site_id, "site_name": item.site_name,
+                "url": item.url, "duration": round(float(dur), 2),
+                "width": vstream.get("width"), "height": vstream.get("height"),
+                "vcodec": str(vstream.get("codec_name") or "").lower(),
+                "acodec": str(astreams[0].get("codec_name") or "").lower() if astreams else "",
+                "audio_copied": False, "loudness_gain_db": entry.loudness_gain_db,
+                "reencoded": False, "label": resolved.label,
+                "size": src.stat().st_size, "offset": round(offset, 2),
+                "start_pts": round(offset, 2), "system": False,
+            }
+            pseudo = Segment(
+                uid=item.uid, info=info, ts_path=str(src),
+                duration=float(dur), next_offset=offset + float(dur) + GAP,
+            )
+            seg = await self._retime_segment(pseudo, offset, keep_src=True, out_dir=out_dir)
+            self.next_offset = seg.next_offset
+        finally:
+            self._remuxing = False
+        log.info(
+            "[%s] Bereit: %s – %s (%s, %sx%s, %s)",
+            self.name, item.site_name, item.title[:70], fmt_duration(seg.duration),
+            info.get("width") or "?", info.get("height") or "?", info.get("vcodec") or "?",
+        )
+        return seg
 
     def _progress(self, item: VideoItem, detail: str, done: int | None = None, total: int | None = None) -> None:
         pct = None
@@ -1764,68 +1890,10 @@ class StreamWorker:
             raise RuntimeError(f"ffprobe-JSON ungültig: {exc}")
 
     async def _measure_loudness(self, path: str | Path) -> tuple[float | None, float | None]:
-        """Integrierte Lautheit (LUFS) und True Peak (dBTP) per EBU R128 messen."""
-        cmd = [
-            FFMPEG, "-hide_banner", "-nostdin", "-i", str(path), "-vn", "-sn", "-dn",
-            "-af", "ebur128=peak=true:framelog=-8", "-f", "null", "-",
-        ]
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            try:
-                _, err = await asyncio.wait_for(proc.communicate(), timeout=300.0)
-            except asyncio.TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                with contextlib.suppress(BaseException):
-                    await proc.wait()
-                return None, None
-        except asyncio.CancelledError:
-            if proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                with contextlib.suppress(BaseException):
-                    await proc.wait()
-            raise
-        text = err.decode("utf-8", "replace")
-
-        def _last(pat: str) -> float | None:
-            found = re.findall(pat, text)
-            if not found:
-                return None
-            raw = found[-1]
-            if "inf" in raw.lower() or raw.lower() == "nan":
-                return None
-            try:
-                return float(raw)
-            except ValueError:
-                return None
-
-        integrated = _last(r"Integrated loudness:\s*\n\s*I:\s+(-?[\d.]+|-?inf|nan)\s+LUFS")
-        peak = _last(r"True peak:\s*\n\s*Peak:\s+(-?[\d.]+|-?inf|nan)\s+dBFS")
-        return integrated, peak
+        return await measure_loudness(path)
 
     async def _loudness_gain_db(self, media_path: Path, label: str = "") -> float:
-        """Gain berechnen, um die Lautheit auf LOUDNESS_TARGET_LUFS zu bringen."""
-        integrated, peak = await self._measure_loudness(media_path)
-        suffix = f" ({label})" if label else ""
-        if integrated is None:
-            log.debug("[%s] Lautheitsmessung ohne Ergebnis%s – Audio unverändert", self.name, suffix)
-            return 0.0
-        if integrated <= -69.0 and (peak is None or peak <= -60.0):
-            # Praktisch stumm – nicht noch Rauschen hochziehen.
-            return 0.0
-        gain = LOUDNESS_TARGET_LUFS - integrated
-        gain = max(LOUDNESS_MAX_CUT_DB, min(LOUDNESS_MAX_BOOST_DB, gain))
-        gain = round(gain, 2)
-        log.info(
-            "[%s] Lautheit%s: %.1f LUFS, Peak %s → Gain %+.1f dB",
-            self.name, suffix, integrated,
-            f"{peak:.1f} dBTP" if peak is not None else "?",
-            gain,
-        )
-        return gain
+        return await loudness_gain_db(self.name, media_path, label)
 
     async def _remux_segment(self, item: VideoItem, media_path: Path, resolved: ResolvedStream) -> Segment:
         probe = await self._ffprobe_json(media_path)
@@ -1891,15 +1959,9 @@ class StreamWorker:
                     "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-profile:v", "high",
                 ]
             if astreams:
-                audio_filters = [f"volume={loudness_gain_db:.2f}dB"]
-                if loudness_gain_db > 0.0:
-                    # Bei Anhebung Spitzen begrenzen, damit nichts übersteuert.
-                    audio_filters.append(
-                        f"alimiter=limit={LOUDNESS_LIMITER:.3f}:level=disabled:latency=true"
-                    )
                 cmd += [
-                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                    "-af", ",".join(audio_filters),
+                    "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                    "-af", ",".join(audio_norm_filters(loudness_gain_db)),
                 ]
             else:
                 cmd += ["-an"]
@@ -2045,6 +2107,8 @@ class PreloadEntry:
     pct: int | None = None
     media_dir: str = ""
     media_path: str = ""
+    norm_ts: str = ""                 # vorbereitetes, lautheitsnormalisiertes MPEG-TS (schneller Start)
+    loudness_gain_db: float = 0.0
     size: int = 0
     error: str = ""
     resolved: ResolvedStream | None = None
@@ -2290,6 +2354,7 @@ class PreloadManager:
                 s for s in streams
                 if s.get("codec_type") == "video" and not ((s.get("disposition") or {}).get("attached_pic"))
             ]
+            astreams = [s for s in streams if s.get("codec_type") == "audio"]
             if not vstreams:
                 raise RuntimeError("Keine Videospur in der heruntergeladenen Datei")
             v = vstreams[0]
@@ -2305,9 +2370,83 @@ class PreloadManager:
                 raise VideoTooShort(
                     f"zu kurz ({int(round(actual_dur))} s < Mindestdauer {int(round(min_seconds))} s)"
                 )
+            # Vorbereitung schon beim Vorladen: Lautheit messen + Ton normalisieren und
+            # als MPEG-TS ablegen. Beim Abspielen ist dann nur noch ein schneller
+            # Copy-Remux auf die aktuelle Zeitachse nötig (kein Warten auf AAC-Encode).
+            norm_ts = ""
+            loudness_gain = 0.0
+            if vcodec in ("h264", "hevc") and not entry.stop_event.is_set():
+                try:
+                    entry.detail = "Bereite Wiedergabe vor …"
+                    entry.pct = None
+                    loudness_gain = await loudness_gain_db(
+                        f"preload:{slug}", media_path, item.title[:50],
+                    )
+                    if entry.stop_event.is_set():
+                        raise PublisherStopped("gestoppt")
+                    norm_path = dl_dir / "norm.ts"
+                    cmd = [
+                        FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                        "-i", str(media_path),
+                        "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+                        "-c:v", "copy",
+                    ]
+                    if astreams:
+                        cmd += [
+                            "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k",
+                            "-ar", "48000", "-ac", "2",
+                            "-af", ",".join(audio_norm_filters(loudness_gain)),
+                        ]
+                    else:
+                        cmd += ["-an"]
+                    cmd += [
+                        "-output_ts_offset", "1.000", "-muxdelay", "0", "-muxpreload", "0",
+                        "-f", "mpegts", str(norm_path),
+                    ]
+                    proc = await asyncio.create_subprocess_exec(
+                        *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+                    )
+                    try:
+                        try:
+                            _, err = await asyncio.wait_for(proc.communicate(), timeout=300.0)
+                        except asyncio.TimeoutError:
+                            with contextlib.suppress(ProcessLookupError):
+                                proc.kill()
+                            raise RuntimeError("ffmpeg-Normalisierung Zeitüberschreitung")
+                    except asyncio.CancelledError:
+                        if proc.returncode is None:
+                            with contextlib.suppress(ProcessLookupError):
+                                proc.kill()
+                            with contextlib.suppress(BaseException):
+                                await proc.wait()
+                        with contextlib.suppress(FileNotFoundError):
+                            norm_path.unlink()
+                        raise
+                    if proc.returncode == 0 and norm_path.exists() and norm_path.stat().st_size > 1024:
+                        norm_ts = str(norm_path)
+                        with contextlib.suppress(FileNotFoundError):
+                            media_path.unlink()
+                    else:
+                        tail = err.decode("utf-8", "replace").strip().splitlines()[-3:]
+                        with contextlib.suppress(FileNotFoundError):
+                            norm_path.unlink()
+                        log.debug("[preload:%s] Vorbereitung fehlgeschlagen (%s) – Fallback beim Abspielen",
+                                  slug, " | ".join(tail)[:200])
+                except PublisherStopped:
+                    raise
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.debug("[preload:%s] Vorbereitung nicht möglich: %s", slug, exc)
             entry.resolved = resolved
-            entry.media_path = str(media_path)
-            entry.size = media_path.stat().st_size
+            entry.loudness_gain_db = loudness_gain
+            if norm_ts:
+                entry.norm_ts = norm_ts
+                entry.media_path = ""
+                entry.size = Path(norm_ts).stat().st_size
+            else:
+                entry.media_path = str(media_path)
+                entry.size = media_path.stat().st_size
             entry.pct = 100
             entry.detail = "Bereit"
             entry.state = "ready"
