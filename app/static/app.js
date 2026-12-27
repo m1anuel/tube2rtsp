@@ -187,10 +187,11 @@
       const cur = mt.current;
       const curReal = !!(cur && !cur.system);
       repeatVideoBtn.disabled = !(enabled !== false && mixRunning && (repeatOn || curReal));
-      repeatVideoBtn.textContent = repeatOn ? '🔁 Wiederholen: Ein' : '🔁 Wiederholen: Aus';
       repeatVideoBtn.classList.toggle('btn-primary', repeatOn);
+      repeatVideoBtn.classList.toggle('is-active', repeatOn);
+      repeatVideoBtn.setAttribute('aria-pressed', repeatOn ? 'true' : 'false');
       repeatVideoBtn.title = repeatOn
-        ? 'Aktuelles Video wird wiederholt – klicken zum Ausschalten'
+        ? 'Wiederholen aktiv – aktuelles Video läuft in Schleife (klicken zum Ausschalten)'
         : (curReal
           ? 'Aktuelles Video wiederholen (Loop), bis ausgeschaltet wird'
           : 'Kein laufendes Video zum Wiederholen');
