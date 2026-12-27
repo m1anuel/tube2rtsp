@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -29,7 +29,7 @@ from .config import (
     ConfigStore,
     site_path,
 )
-from .playout import MIX_STREAM, MediaMTX, WorkerManager
+from .playout import MIX_STREAM, MediaMTX, WorkerError, WorkerManager
 from .scheduler import PlaylistManager
 from .util import clamp_int, setup_logging, slugify
 
@@ -37,7 +37,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 
@@ -248,6 +248,12 @@ def _site_public_basic(site: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _require_local(request: Request) -> None:
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(status_code=403, detail="Nur lokal im Container erlaubt")
+
+
 # ============================================================================ Status
 async def build_status() -> dict[str, Any]:
     store: ConfigStore = app.state.store
@@ -272,8 +278,8 @@ async def build_status() -> dict[str, Any]:
         ws = manager.worker_status(path)
         if ws is None:
             ws = {
-                "name": path, "kind": "site", "site_id": site["id"],
-                "status": "disabled" if not site.get("enabled", True) else "stopped",
+                "name": path, "kind": "site", "site_id": site["id"], "on_demand": True,
+                "status": "idle" if site.get("enabled", True) else "disabled",
                 "current": None, "pending": [], "prefetch": None, "cycle": None,
                 "detail": "", "last_error": "", "played_count": 0, "failed_count": 0,
             }
@@ -513,9 +519,13 @@ async def api_settings_get() -> dict[str, Any]:
 @app.put("/api/settings")
 async def api_settings_put(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     store: ConfigStore = app.state.store
+    old = dict(store.settings)
     # rtsp_port darf nicht aus dem WebUI geändert werden
     patch = {k: v for k, v in (body or {}).items() if k in DEFAULT_SETTINGS and k != "rtsp_port"}
-    store.update_settings(patch)
+    new = store.update_settings(patch)
+    if int(old.get("ondemand_close_after", 120)) != int(new.get("ondemand_close_after", 120)):
+        # MediaMTX-Seitenpfade sofort mit dem neuen On-Demand-Nachlauf aktualisieren.
+        await app.state.manager.sync_paths()
     app.state.manager.kick()
     return {"ok": True, "settings": _public_settings(store)}
 
@@ -559,6 +569,14 @@ async def api_stream_skip(name: str) -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.post("/api/streams/{name}/stop")
+async def api_stream_stop(name: str) -> dict[str, Any]:
+    if name == MIX_STREAM or not name.startswith(SITE_PATH_PREFIX):
+        raise HTTPException(status_code=400, detail="Ungültiger Stream-Name")
+    stopped = await app.state.manager.stop_on_demand(name)
+    return {"ok": True, "stopped": stopped}
+
+
 @app.get("/api/logs")
 async def api_logs(limit: int = Query(250, ge=1, le=1200), level: str = Query("INFO")) -> dict[str, Any]:
     min_level = logging.getLevelName(level.upper())
@@ -566,6 +584,41 @@ async def api_logs(limit: int = Query(250, ge=1, le=1200), level: str = Query("I
         min_level = logging.INFO
     entries = RING.tail(limit=limit, min_level=min_level)
     return {"logs": entries}
+
+
+# ---------------------------------------------------------------------------- interne Endpunkte (nur localhost)
+@app.post("/api/internal/ondemand/start")
+async def internal_ondemand_start(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    _require_local(request)
+    path = str(body.get("path") or "")
+    manager: WorkerManager = app.state.manager
+    try:
+        await manager.ensure_on_demand(path)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Seite nicht gefunden") from exc
+    except WorkerError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    live = await manager.wait_path_live(path, timeout=22.0)
+    if not live:
+        st = manager.worker_status(path) or {}
+        err = st.get("last_error") or st.get("detail") or "Stream nicht rechtzeitig bereit"
+        log.warning("On-Demand-Start für %s fehlgeschlagen: %s", path, err)
+        raise HTTPException(status_code=504, detail=f"Stream nicht bereit: {err}")
+    return {"ok": True, "path": path}
+
+
+@app.post("/api/internal/ondemand/stop")
+async def internal_ondemand_stop(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    _require_local(request)
+    path = str(body.get("path") or "")
+    stopped = await app.state.manager.stop_on_demand(path)
+    return {"ok": True, "stopped": stopped}
+
+
+@app.get("/api/internal/ondemand/check")
+async def internal_ondemand_check(request: Request, path: str = Query(...)) -> dict[str, Any]:
+    _require_local(request)
+    return {"running": app.state.manager.worker_running(path)}
 
 
 if __name__ == "__main__":

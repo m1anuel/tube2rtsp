@@ -1,16 +1,17 @@
 # RTSP Video Channel
 
-Turns videos from web pages into continuous live RTSP channels for a home network. A mix channel
-rotates through configured sites, and each active site also runs its own live RTSP channel.
-A web UI manages sites, sort orders, playback settings, background preloading, and logs.
+Turns videos from web pages into RTSP channels for a home network. A mix channel runs continuously
+live and rotates through configured sites; each active site can additionally expose its own
+on-demand RTSP channel. A web UI manages sites, sort orders, playback settings, background
+preloading, and logs.
 
 ## Features
 
 - **Mix channel** at `rtsp://<host>:<rtsp-port>/mix`: plays active sites in order and switches to
   the next site after a configurable number of videos. It runs continuously live, independent of
   connected viewers.
-- **Per-site channels** at `rtsp://<host>:<rtsp-port>/site-<slug>`: every enabled site runs its
-  own continuous live stream, independent of connected viewers.
+- **Per-site channels** at `rtsp://<host>:<rtsp-port>/site-<slug>`: start on demand when a client
+  connects and stop automatically after a configurable grace period without viewers.
 - **Web UI** at `http://<host>:<web-port>/`: add, edit, remove, reorder, enable, and test sites;
   choose sort orders and videos per site; view live status and logs.
 - **Background preload and pre-testing**: upcoming videos are resolved, downloaded, and
@@ -82,6 +83,7 @@ sort order, and description.
 | History size | Recently played videos per site to skip |
 | Preload pool size | Ready videos per site; zero disables the pool |
 | Mix channel enabled | Make the mix channel available (runs continuously live) |
+| On-demand grace period (site channels) | Seconds a per-site channel keeps running without viewers before it stops (5–3600, default 120) |
 | Preload enabled | Preload and pre-test upcoming videos |
 | Codec fallback to H.264 | Convert unsupported video codecs |
 | RTSP port | Display only; set through the deployment environment |
@@ -94,7 +96,9 @@ sort order, and description.
   running; the RTSP stream stays connected and clients keep playing without reconnecting.
 - **Restart mix** restarts the mix channel while it is running.
 - **Reload lists** clears list caches and preload pools.
-- Per site: test, reload list, next video (restarts that site's stream), edit, delete.
+- Per site: test, reload list, next video (restarts that site's stream), stop stream, edit, delete.
+  Per-site channels are on demand: they start when a client connects and stop after the configured
+  grace period without viewers; the mix channel always stays live.
 
 ## Architecture
 

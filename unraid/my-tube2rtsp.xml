@@ -10,7 +10,7 @@
   <Support>https://github.com/m1anuel/tube2rtsp/issues</Support>
   <Project>https://github.com/m1anuel/tube2rtsp</Project>
   <ReadMe>https://github.com/m1anuel/tube2rtsp#readme</ReadMe>
-  <Overview>Spielt Videos von Videowebseiten sortiert nach „Beliebt“ &amp; Co. nacheinander als dauerhaft laufenden Live-RTSP-Stream ab. Ein Mix-Kanal über alle aktiven Seiten (Seitenwechsel nach konfigurierbarer Videoanzahl) plus ein eigener dauerhaft laufender Live-RTSP-Kanal pro Seite. WebUI zum Hinzufügen/Bearbeiten/Löschen von Seiten, Sortierung, Vorladen/Vor-Testen, Einstellungen und Logs. Video wird durchgereicht (kein Re-Encoding, Ton auf AAC normalisiert und auf einheitliche Lautheit angepasst). Seiten werden in der WebUI angelegt; optionale private Adapter liegen außerhalb des Images unter /config/adapters.</Overview>
+  <Overview>Spielt Videos von Videowebseiten sortiert nach „Beliebt“ &amp; Co. nacheinander als RTSP-Stream ab. Ein dauerhaft laufender Mix-Kanal über alle aktiven Seiten (Seitenwechsel nach konfigurierbarer Videoanzahl) plus ein eigener On-Demand-RTSP-Kanal pro Seite (startet bei RTSP-Zugriff, stoppt ohne Zuschauer). WebUI zum Hinzufügen/Bearbeiten/Löschen von Seiten, Sortierung, Vorladen/Vor-Testen, Einstellungen und Logs. Video wird durchgereicht (kein Re-Encoding, Ton auf AAC normalisiert und auf einheitliche Lautheit angepasst). Seiten werden in der WebUI angelegt; optionale private Adapter liegen außerhalb des Images unter /config/adapters.</Overview>
   <Category>MediaServer:Video Tools:Utilities</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/m1anuel/tube2rtsp/main/unraid/my-tube2rtsp.xml</TemplateURL>
