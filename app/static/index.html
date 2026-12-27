@@ -155,7 +155,7 @@
         <label class="field">
           <span data-i18n="set_download_limit_label">Download-Geschwindigkeit max. (Mbit/s)</span>
           <input id="set-download-limit" name="download_limit_mbps" type="number" min="0" max="10000" step="10">
-          <small data-i18n="set_download_limit_help">Globales Limit für alle Downloads (Vorladen und Wiedergabe) in Mbit/s – wie die Angabe beim Internetanschluss. 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.</small>
+          <small data-i18n="set_download_limit_help">Globales Limit für alle Downloads (Vorladen und Wiedergabe) in Mbit/s – wie die Angabe beim Internetanschluss. Das erste Video nach dem Start lädt einmalig ohne Limit, damit der Stream schneller beginnt. 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.</small>
         </label>
         <label class="field">
           <span data-i18n="set_ondemand_label">On-Demand-Seitenkanäle: Nachlauf ohne Zuschauer (Sekunden)</span>
@@ -219,6 +219,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=18"></script>
+  <script src="/static/app.js?v=19"></script>
 </body>
 </html>

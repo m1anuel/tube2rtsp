@@ -58,6 +58,10 @@ class GlobalRateLimiter:
     einzelnen Fragment-Stream (--concurrent-fragments 1, sonst würde yt-dlp das
     Limit pro Fragment anwenden) und der halben Rate; die andere Hälfte bleibt
     für parallele HTTP-Downloads.
+
+    Bootstrap: Das erste Video nach dem Start lädt ohne Limit (damit der Stream
+    schneller anfängt). Dafür kann genau ein Download das Bootstrap-Recht
+    beanspruchen; alle folgenden Downloads unterliegen wieder dem Limit.
     """
 
     def __init__(self) -> None:
@@ -67,6 +71,27 @@ class GlobalRateLimiter:
         self._provider: Any = None
         self._ytdlp_active = 0
         self._ytdlp_lock = asyncio.Lock()
+        self._bootstrap_available = False
+
+    def reset_bootstrap(self) -> None:
+        """Erstes Video nach Prozessstart wieder ohne Limit erlauben."""
+        with self._lock:
+            self._bootstrap_available = True
+            self._tokens = 0.0
+            self._last = time.monotonic()
+
+    def claim_bootstrap(self) -> bool:
+        """Bootstrap-Recht für genau einen Download beanspruchen."""
+        with self._lock:
+            if not self._bootstrap_available:
+                return False
+            self._bootstrap_available = False
+            return True
+
+    def release_bootstrap(self) -> None:
+        """Bootstrap-Recht zurückgeben (z. B. wenn das erste Video fehlschlug)."""
+        with self._lock:
+            self._bootstrap_available = True
 
     def configure(self, provider: Any) -> None:
         self._provider = provider
@@ -1447,10 +1472,25 @@ class StreamWorker:
                     self.seq += 1
                     dl_dir = self.cache_dir / "dl" / f"{self.seq:05d}"
                     dl_dir.mkdir(parents=True, exist_ok=True)
-                    if resolved.mode == "http":
-                        media_path = await self._download_http(item, resolved, dl_dir)
-                    else:
-                        media_path = await self._download_ytdlp(item, resolved, dl_dir)
+                    unlimited = DOWNLOAD_LIMITER.claim_bootstrap()
+                    if unlimited:
+                        log.info(
+                            "[%s] Erstes Video nach Start: %s – Download ohne Limit",
+                            self.name, item.title[:70],
+                        )
+                    try:
+                        if resolved.mode == "http":
+                            media_path = await self._download_http(
+                                item, resolved, dl_dir, unlimited=unlimited,
+                            )
+                        else:
+                            media_path = await self._download_ytdlp(
+                                item, resolved, dl_dir, unlimited=unlimited,
+                            )
+                    except BaseException:
+                        if unlimited:
+                            DOWNLOAD_LIMITER.release_bootstrap()
+                        raise
                     self._set_prefetch({
                         "stage": "remux", "title": item.title, "site_name": item.site_name,
                         "pct": None, "detail": "Bereite Wiedergabe vor …",
@@ -1527,7 +1567,9 @@ class StreamWorker:
             "downloaded": done, "total": total or None,
         })
 
-    async def _download_http(self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path) -> Path:
+    async def _download_http(
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: bool = False,
+    ) -> Path:
         path_low = urlparse(resolved.url).path.lower()
         ext = ".mp4"
         for cand in (".mp4", ".webm", ".mkv", ".mov", ".m4v", ".ts"):
@@ -1535,7 +1577,7 @@ class StreamWorker:
                 ext = cand
                 break
         out_path = dl_dir / f"media{ext}"
-        await asyncio.to_thread(self._download_http_sync, item, resolved, out_path)
+        await asyncio.to_thread(self._download_http_sync, item, resolved, out_path, unlimited)
         return out_path
 
     PARALLEL_MIN_BYTES = 16 * 1024 * 1024
@@ -1543,7 +1585,9 @@ class StreamWorker:
     PARALLEL_WORKERS = 12
     PART_TARGET_BYTES = 8 * 1024 * 1024
 
-    def _download_http_sync(self, item: VideoItem, resolved: ResolvedStream, out_path: Path) -> None:
+    def _download_http_sync(
+        self, item: VideoItem, resolved: ResolvedStream, out_path: Path, unlimited: bool = False,
+    ) -> None:
         """Direkter Datei-Download per curl_cffi (Chrome-Fingerprint), läuft in einem Thread.
 
         Große Dateien werden – wenn der Server Range-Requests unterstützt – in mehreren
@@ -1583,7 +1627,7 @@ class StreamWorker:
 
         if total >= self.PARALLEL_MIN_BYTES:
             try:
-                self._download_parallel(item, resolved, headers, out_path, total)
+                self._download_parallel(item, resolved, headers, out_path, total, unlimited=unlimited)
                 self._progress(item, f"Geladen ({human_bytes(total)})", total, total)
                 return
             except PublisherStopped:
@@ -1626,7 +1670,8 @@ class StreamWorker:
                             raise PublisherStopped("gestoppt")
                         if not chunk:
                             continue
-                        DOWNLOAD_LIMITER.consume(len(chunk))
+                        if not unlimited:
+                            DOWNLOAD_LIMITER.consume(len(chunk))
                         fh.write(chunk)
                         done += len(chunk)
                         now = _time.monotonic()
@@ -1661,7 +1706,7 @@ class StreamWorker:
 
     def _download_parallel(
         self, item: VideoItem, resolved: ResolvedStream, headers: dict[str, str],
-        out_path: Path, total: int,
+        out_path: Path, total: int, unlimited: bool = False,
     ) -> None:
         """Datei in mehreren Range-Teilen parallel laden und zusammenfügen."""
         import threading
@@ -1710,7 +1755,8 @@ class StreamWorker:
                                 raise RuntimeError("Download abgebrochen")
                             if not c:
                                 continue
-                            DOWNLOAD_LIMITER.consume(len(c))
+                            if not unlimited:
+                                DOWNLOAD_LIMITER.consume(len(c))
                             fh.write(c)
                             written += len(c)
                             with done_lock:
@@ -1795,10 +1841,12 @@ class StreamWorker:
         if got != total:
             raise RuntimeError(f"Zusammengesetzte Datei unvollständig ({got}/{total} Bytes)")
 
-    async def _download_ytdlp(self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path) -> Path:
+    async def _download_ytdlp(
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: bool = False,
+    ) -> Path:
         quality = self.store.settings.get("video_quality", "best")
         fmt = resolved.format or adapters.default_ytdlp_format(quality)
-        limit_bps = DOWNLOAD_LIMITER.limit_bps()
+        limit_bps = 0 if unlimited else DOWNLOAD_LIMITER.limit_bps()
         args = [
             "--no-playlist", "--no-progress", "--newline", "--no-warnings", "--no-mtime",
             # Bei aktivem Limit nur ein Fragment gleichzeitig: --limit-rate gilt pro
@@ -1818,7 +1866,7 @@ class StreamWorker:
             args[2:2] = ["--limit-rate", str(max(1, limit_bps // 2))]
         self._progress(item, "Lade mit yt-dlp …")
         log.debug("[%s] yt-dlp: %s", self.name, " ".join(args))
-        yt_token = await DOWNLOAD_LIMITER.acquire_ytdlp()
+        yt_token = False if unlimited else await DOWNLOAD_LIMITER.acquire_ytdlp()
         try:
             proc = await asyncio.create_subprocess_exec(
                 adapters._ytdlp_bin(), *args,
@@ -2105,10 +2153,12 @@ class _PreloadDownloader:
         with contextlib.suppress(Exception):
             self.progress_cb(item, detail, done, total)
 
-    async def download(self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path) -> Path:
+    async def download(
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: bool = False,
+    ) -> Path:
         if resolved.mode == "http":
-            return await self._download_http(item, resolved, dl_dir)
-        return await self._download_ytdlp(item, resolved, dl_dir)
+            return await self._download_http(item, resolved, dl_dir, unlimited=unlimited)
+        return await self._download_ytdlp(item, resolved, dl_dir, unlimited=unlimited)
 
 
 @dataclass
@@ -2125,6 +2175,7 @@ class PreloadEntry:
     size: int = 0
     error: str = ""
     resolved: ResolvedStream | None = None
+    unlimited: bool = False           # erstes Video nach Start: Download ohne Limit
     claimed: bool = False             # von einem Worker übernommen (Datei nicht abbrechen)
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
     done_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -2316,7 +2367,13 @@ class PreloadManager:
                 continue
             self._exhausted_sites.discard(sid)
             q = self.queues.setdefault(sid, deque())
-            entry = PreloadEntry(item=item, site_id=sid)
+            unlimited = DOWNLOAD_LIMITER.claim_bootstrap()
+            entry = PreloadEntry(item=item, site_id=sid, unlimited=unlimited)
+            if unlimited:
+                log.info(
+                    "[preload:%s] Erstes Video nach Start: %s – Download ohne Limit",
+                    site.get("slug", sid), item.title[:70],
+                )
             q.append(entry)
             self.entries[item.uid] = entry
             entry.task = asyncio.create_task(
@@ -2356,7 +2413,7 @@ class PreloadManager:
                 raise PublisherStopped("gestoppt")
             shutil.rmtree(dl_dir, ignore_errors=True)
             dl_dir.mkdir(parents=True, exist_ok=True)
-            media_path = await downloader.download(item, resolved, dl_dir)
+            media_path = await downloader.download(item, resolved, dl_dir, unlimited=entry.unlimited)
             if entry.stop_event.is_set():
                 raise PublisherStopped("gestoppt")
             entry.detail = "Prüfe Video …"
@@ -2497,6 +2554,10 @@ class PreloadManager:
 
     # ------------------------------------------------------------------ Aufräumen
     def _cleanup_entry(self, entry: PreloadEntry, remove_from_dict: bool = False, release: bool = False) -> None:
+        if entry.unlimited and entry.state not in ("ready", "consumed"):
+            # Erstes Video wurde nicht fertig – das nächste darf wieder ohne Limit laden.
+            entry.unlimited = False
+            DOWNLOAD_LIMITER.release_bootstrap()
         entry.stop_event.set()
         if release:
             self.scheduler.release(entry.item.uid)
@@ -2673,6 +2734,7 @@ class WorkerManager:
 
     # ------------------------------------------------------------------ Start/Stop
     async def startup(self) -> None:
+        DOWNLOAD_LIMITER.reset_bootstrap()
         await self.preloader.start()
         await self.sync_paths()
         self._last_list_refresh = time.monotonic()
