@@ -979,10 +979,16 @@
     const clients = viewerClients(mt);
     const clientIps = viewerIps(clients);
     const ipsText = viewerIpsText(clientIps);
-    pill.className = 'pill ' + pcls;
     const viewers = mt.readers === 1 ? t('viewers_one') : t('viewers_many', { n: mt.readers });
-    const pillText = `${ptext}${(status === 'playing' && mt.readers) ? ` · ${viewers}${ipsText ? ` · ${ipsText}` : ''}` : ''}`;
-    pill.innerHTML = `<span class="dot"></span><span class="pill-text">${esc(pillText)}</span>`;
+    const multiLine = !!(status === 'playing' && mt.readers > 1);
+    pill.className = 'pill ' + pcls + (multiLine ? ' pill-multi' : '');
+    if (multiLine) {
+      const ipLines = clientIps.map((ip) => `<span class="pill-ip">${esc(ip)}</span>`).join('');
+      pill.innerHTML = `<span class="dot"></span><span class="pill-body"><span class="pill-text">${esc(ptext)} · ${esc(viewers)}</span>${ipLines}</span>`;
+    } else {
+      const pillText = `${ptext}${(status === 'playing' && mt.readers) ? ` · ${viewers}${ipsText ? ` · ${ipsText}` : ''}` : ''}`;
+      pill.innerHTML = `<span class="dot"></span><span class="pill-text">${esc(pillText)}</span>`;
+    }
     pill.title = (status === 'playing' && mt.readers && clients.length) ? viewerTitle(clients) : '';
 
     const urlEl = $('#mix-url');
