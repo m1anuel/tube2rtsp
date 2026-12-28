@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -40,9 +41,64 @@ ONDEMAND_CMD = os.environ.get("ONDEMAND_CMD", "python3 /app/scripts/ondemand.py"
 
 MIX_STREAM = "mix"
 PRELOAD_DIR = CACHE_DIR / "preload"
+THUMB_DIR = CACHE_DIR / "thumbs"
 PRELOAD_MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
 SLATE_DURATION = 1.8
 GAP = 0.25
+
+
+def thumb_path(uid: str) -> Path:
+    """Dateipfad des Mini-Vorschaubilds für eine Video-UID."""
+    digest = hashlib.sha1(str(uid or "").encode("utf-8")).hexdigest()[:32]
+    return THUMB_DIR / f"{digest}.jpg"
+
+
+def thumb_exists(uid: str) -> bool:
+    return bool(uid) and thumb_path(uid).is_file()
+
+
+async def generate_thumbnail(media_path: Path, uid: str) -> bool:
+    """Erzeugt ein kleines JPEG-Vorschaubild aus der heruntergeladenen Videodatei."""
+    if not uid or not media_path.is_file():
+        return False
+    try:
+        THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        return False
+    dest = thumb_path(uid)
+    for seek in (1.0, 0.0):
+        tmp = dest.with_name(f"{dest.stem}.{time.time_ns()}.tmp.jpg")
+        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+        if seek > 0:
+            cmd += ["-ss", f"{seek:.2f}"]
+        cmd += [
+            "-i", str(media_path), "-frames:v", "1",
+            "-vf", "scale=160:-2", "-q:v", "6", str(tmp),
+        ]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=30.0)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(BaseException):
+                    await proc.wait()
+            if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 200:
+                os.replace(tmp, dest)
+                return True
+        except asyncio.CancelledError:
+            with contextlib.suppress(FileNotFoundError):
+                tmp.unlink()
+            raise
+        except Exception:
+            pass
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                tmp.unlink()
+    return False
 CHUNK = 262144
 # Lautheitsanpassung: jedes Video wird auf eine einheitliche Lautstärke gebracht,
 # damit leise Videos nicht im Stream untergehen. Gemessen wird mit EBU R128 (ebur128),
@@ -1987,6 +2043,8 @@ class StreamWorker:
                         "stage": "remux", "title": item.title, "site_name": item.site_name,
                         "pct": None, "detail": "Bereite Wiedergabe vor …",
                     })
+                if not thumb_exists(item.uid):
+                    await generate_thumbnail(media_path, item.uid)
                 return await self._remux_segment(item, media_path, resolved)
             finally:
                 if entry is not None:
@@ -3291,6 +3349,8 @@ class PreloadManager:
                 raise VideoTooLong(
                     f"zu lang ({int(round(actual_dur))} s > Maximaldauer {int(round(max_seconds))} s)"
                 )
+            if not entry.stop_event.is_set() and not thumb_exists(item.uid):
+                await generate_thumbnail(media_path, item.uid)
             # Vorbereitung schon beim Vorladen: Lautheit messen + Ton normalisieren und
             # als MPEG-TS ablegen. Beim Abspielen ist dann nur noch ein schneller
             # Copy-Remux auf die aktuelle Zeitachse nötig (kein Warten auf AAC-Encode).
@@ -3563,6 +3623,7 @@ class PreloadManager:
                 "phase": self._entry_phase(entry),
                 "pct": entry.pct,
                 "detail": entry.detail,
+                "has_thumb": thumb_exists(entry.item.uid),
             })
         return out
 

@@ -30,7 +30,7 @@ from .config import (
     ConfigStore,
     site_path,
 )
-from .playout import MIX_STREAM, MediaMTX, WorkerError, WorkerManager
+from .playout import MIX_STREAM, MediaMTX, WorkerError, WorkerManager, thumb_exists, thumb_path
 from .scheduler import PlaylistManager
 from .util import clamp_int, setup_logging, slugify
 
@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.33.0"
+APP_VERSION = "1.34.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -296,6 +296,7 @@ async def build_status() -> dict[str, Any]:
             "title": p.get("title", ""), "site_id": p.get("site_id", ""),
             "site_name": p.get("site_name", ""), "duration": p.get("duration", ""),
             "state": "queued", "phase": "ready", "pct": None, "detail": "",
+            "has_thumb": thumb_exists(str(p.get("uid") or "")),
         })
     # Das gerade vom Mix-Arbeiter übernommene/vorbereitete nächste Video gehört an den
     # Anfang der Liste, auch wenn es den Vorrats-Eintrag bereits verlassen hat.
@@ -309,6 +310,7 @@ async def build_status() -> dict[str, Any]:
             "site_name": prep_entry.item.site_name, "duration": prep_entry.item.duration,
             "state": prep_entry.state, "phase": manager.preloader._entry_phase(prep_entry),
             "pct": prep_entry.pct, "detail": prep_entry.detail,
+            "has_thumb": thumb_exists(prep_entry.item.uid),
         })
     else:
         pf = mix_status.get("prefetch")
@@ -319,6 +321,7 @@ async def build_status() -> dict[str, Any]:
                 "site_name": pf.get("site_name", ""), "duration": "",
                 "state": "preparing", "phase": pf.get("phase") or "processing",
                 "pct": pf.get("pct"), "detail": pf.get("detail", ""),
+                "has_thumb": thumb_exists(prep_uid or ""),
             })
     upcoming.extend(manager.preloader.upcoming_status())
     try:
@@ -519,6 +522,14 @@ async def presets() -> dict[str, Any]:
 @app.get("/api/status")
 async def api_status() -> dict[str, Any]:
     return await build_status()
+
+
+@app.get("/api/thumb")
+async def api_thumb(uid: str = Query(...)) -> FileResponse:
+    path = thumb_path(uid)
+    if not uid or not path.is_file():
+        raise HTTPException(status_code=404, detail="Kein Vorschaubild")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/api/sites")

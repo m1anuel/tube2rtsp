@@ -970,8 +970,12 @@
       const attrs = selectable
         ? ` class="pl-item is-selectable${idx === 0 ? ' is-next' : ''}" data-play-uid="${esc(p.uid)}" role="button" tabindex="0" title="${esc(t('pl_play_title'))}" aria-label="${esc(t('pl_play_title') + ': ' + (p.title || ''))}"`
         : ` class="pl-item${idx === 0 ? ' is-next' : ''}"`;
+      const thumb = (p.has_thumb && p.uid)
+        ? `<img class="pl-thumb" src="/api/thumb?uid=${encodeURIComponent(p.uid)}" alt="" loading="lazy" onerror="this.remove()">`
+        : '';
       return `<li${attrs}>`
         + `<span class="pl-idx">${idx + 1}</span>`
+        + `<span class="pl-thumb-wrap" aria-hidden="true"><span class="pl-thumb-ph">▶</span>${thumb}</span>`
         + `<div class="pl-body"><div class="pl-line">${badge}<span class="p-site">${esc(p.site_name || '')}</span>${dur}</div>`
         + `<div class="pl-title">${esc(p.title || '')}</div></div>`
         + `<span class="pl-status">${state}</span></li>`;
