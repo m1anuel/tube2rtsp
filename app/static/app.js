@@ -8,9 +8,6 @@
       format_label: 'Format',
       brand_sub: 'Web-Videos als RTSP-Kanal für dein Homelab',
       nav_logs: 'Logs',
-      btn_play_tip: 'Play',
-      btn_pause_tip: 'Pause',
-      btn_stop_tip: 'Stopp',
       btn_next_video_tip: 'Nächstes Video',
       btn_repeat_tip: 'Wiederholen',
       btn_player_tip: 'Player öffnen',
@@ -263,9 +260,6 @@
       format_label: 'Format',
       brand_sub: 'Web videos as an RTSP channel for your homelab',
       nav_logs: 'Logs',
-      btn_play_tip: 'Play',
-      btn_pause_tip: 'Pause',
-      btn_stop_tip: 'Stop',
       btn_next_video_tip: 'Next video',
       btn_repeat_tip: 'Repeat',
       btn_player_tip: 'Open player',
@@ -835,31 +829,6 @@
     });
     const mixRunning = ['playing', 'starting'].includes(status);
     const mixActive = ['playing', 'starting', 'paused'].includes(status);
-    const playBtn = $('#btn-mix-play');
-    if (playBtn) {
-      playBtn.disabled = !(enabled !== false && status !== 'playing' && status !== 'starting');
-      const tip = t('btn_play_tip');
-      playBtn.dataset.tip = tip;
-      playBtn.title = tip;
-      playBtn.setAttribute('aria-label', tip);
-    }
-    const pauseBtn = $('#btn-mix-pause');
-    if (pauseBtn) {
-      const cur0 = mt.current;
-      pauseBtn.disabled = !(enabled !== false && status === 'playing' && cur0 && !cur0.system && !mt.repeat);
-      const tip = t('btn_pause_tip');
-      pauseBtn.dataset.tip = tip;
-      pauseBtn.title = tip;
-      pauseBtn.setAttribute('aria-label', tip);
-    }
-    const stopBtn = $('#btn-mix-stop');
-    if (stopBtn) {
-      stopBtn.disabled = !(enabled !== false && mixActive);
-      const tip = t('btn_stop_tip');
-      stopBtn.dataset.tip = tip;
-      stopBtn.title = tip;
-      stopBtn.setAttribute('aria-label', tip);
-    }
     const nextVideoBtn = $('#btn-mix-next-video');
     if (nextVideoBtn) {
       nextVideoBtn.disabled = !(enabled !== false && mixRunning);
@@ -2061,18 +2030,6 @@
       } catch (err) { toast(err.message, true); }
     });
 
-    $('#btn-mix-play').addEventListener('click', async () => {
-      try { await api('/api/mix/play', { method: 'POST' }); await refreshStatus(); }
-      catch (e) { toast(e.message, true); }
-    });
-    $('#btn-mix-pause').addEventListener('click', async () => {
-      try { await api('/api/mix/pause', { method: 'POST' }); await refreshStatus(); }
-      catch (e) { toast(e.message, true); }
-    });
-    $('#btn-mix-stop').addEventListener('click', async () => {
-      try { await api('/api/mix/stop', { method: 'POST' }); await refreshStatus(); }
-      catch (e) { toast(e.message, true); }
-    });
     $('#btn-mix-next-video').addEventListener('click', async () => {
       try {
         await api('/api/mix/next-video', { method: 'POST' });
