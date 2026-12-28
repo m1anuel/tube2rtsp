@@ -2667,6 +2667,7 @@ class PreloadEntry:
     unlimited: bool = False           # dynamisch: gerade das nächste Video → Download ohne Limit
     claimed: bool = False             # von einem Worker übernommen (Datei nicht abbrechen)
     in_use: bool = False              # von einem Worker ausgewählt/abgeholt (nicht abbrechen)
+    processing: bool = False          # Download abgeschlossen, Prüfung/Normalisierung läuft
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
     done_event: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
@@ -2858,23 +2859,25 @@ class PreloadManager:
                     self._abort_entry(entry, release=False)
                     self.scheduler.unpick(entry.item.uid)
                     overflow -= 1
-        # Fehlende Einträge in Rotationsreihenfolge anlegen (pro Seite weiterhin nur ein
-        # gleichzeitiger Download; die nächste Seite wird rechtzeitig mit vorgeladen).
+        # Fehlende Einträge in Rotationsreihenfolge anlegen: pro Seite läuft höchstens
+        # ein Download gleichzeitig. Sobald ein Download fertig ist und das Video nur
+        # noch geprüft/normalisiert wird (processing), darf der nächste Download für
+        # dieselbe Seite bereits starten.
         have: dict[str, int] = {}
-        preparing_sites: set[str] = set()
+        downloading_sites: set[str] = set()
         for sid, q in self.queues.items():
             for entry in q:
                 if entry.claimed or entry.in_use or entry.state not in ("preparing", "ready"):
                     continue
                 have[sid] = have.get(sid, 0) + 1
-                if entry.state == "preparing":
-                    preparing_sites.add(sid)
+                if entry.state == "preparing" and not entry.processing:
+                    downloading_sites.add(sid)
         needed = {sid: max(0, required.get(sid, 0) - have.get(sid, 0)) for sid in required}
         for site in plan:
             sid = site["id"]
             if needed.get(sid, 0) <= 0:
                 continue
-            if sid in preparing_sites:
+            if sid in downloading_sites:
                 continue
             if self._total_ready_bytes() >= PRELOAD_MAX_TOTAL_BYTES:
                 break
@@ -2901,7 +2904,7 @@ class PreloadManager:
             )
             have[sid] = have.get(sid, 0) + 1
             needed[sid] -= 1
-            preparing_sites.add(sid)
+            downloading_sites.add(sid)
         # Genau das nächste kommende Video (nur wenn kein fertiges Folgevideo in der
         # Mix-Warteschlange liegt) lädt ohne Limit; alle weiteren Vorladungen gedrosselt.
         self._assign_priority(plan)
@@ -2986,6 +2989,10 @@ class PreloadManager:
             media_path = await downloader.download(item, resolved, dl_dir, unlimited=lambda: entry.unlimited)
             if entry.stop_event.is_set():
                 raise PublisherStopped("gestoppt")
+            # Download abgeschlossen: Ab hier läuft nur noch Prüfung/Normalisierung.
+            # Der Planer darf für dieselbe Seite sofort den nächsten Download starten.
+            entry.processing = True
+            self.kick()
             entry.detail = "Prüfe Video …"
             entry.pct = None
             probe = await _ffprobe_json_path(media_path)
@@ -3276,6 +3283,8 @@ class PreloadManager:
         if entry.state == "ready":
             return "ready"
         if entry.state == "preparing":
+            if entry.processing:
+                return "processing"
             d = (entry.detail or "").strip().lower()
             if d.startswith(("lade ", "lädt ")):
                 return "loading"
