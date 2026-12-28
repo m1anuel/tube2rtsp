@@ -417,6 +417,10 @@ class SegmentSeekAborted(Exception):
     """Aktuelles Segment wird für einen Sprung innerhalb des Videos unterbrochen."""
 
 
+class SegmentPauseAborted(Exception):
+    """Aktuelles Segment wird für eine Pause unterbrochen."""
+
+
 class VideoTooShort(Exception):
     """Video ist kürzer als die eingestellte Mindestdauer und wird übersprungen."""
 
@@ -663,6 +667,10 @@ class StreamWorker:
         self._seek_req: float | None = None
         self._seek_target: float = 0.0
         self._seek_base: float = 0.0
+        self._paused = False
+        self._pause_req = False
+        self._pause_position = 0.0
+        self._pause_info: dict[str, Any] | None = None
         self._remuxing = False
         self.proc: asyncio.subprocess.Process | None = None
         self.proc_stderr_task: asyncio.Task | None = None
@@ -942,7 +950,9 @@ class StreamWorker:
             return False, "Wiederholen ist aktiv.", 0.0
         seg = self._writing_seg
         src = self._video_src or seg
-        if seg is None or src is None or seg.info.get("system") or src.info.get("system"):
+        if not self._paused and (seg is None or src is None or seg.info.get("system") or src.info.get("system")):
+            return False, "Kein Video aktiv.", 0.0
+        if self._paused and src is None:
             return False, "Kein Video aktiv.", 0.0
         try:
             dur = float(src.info.get("duration") or src.duration or 0.0)
@@ -951,9 +961,56 @@ class StreamWorker:
             return False, "Ungültige Position.", 0.0
         if dur <= 1.0:
             return False, "Video zu kurz.", 0.0
+        if self._paused:
+            self._pause_position = target
+            if self._pause_info is not None:
+                self._pause_info["position"] = round(target, 2)
+                self.state["current"] = dict(self._pause_info)
+            self.state["position"] = round(target, 2)
+            return True, "", target
         self._seek_req = target
         log.info("[%s] Spulen angefordert: %s", self.name, fmt_duration(target))
         return True, "", target
+
+    def request_pause(self) -> tuple[bool, str]:
+        if self.kind != "mix":
+            return False, "Pause nur im Mix-Kanal möglich."
+        if self._paused:
+            return True, ""
+        if self._switching or self._switch_pending or self._seek_req is not None or self._pause_req:
+            return False, "Gerade läuft ein Wechsel."
+        if self.repeat_enabled or self._repeat_synced or self._repeat_template is not None:
+            return False, "Wiederholen ist aktiv."
+        seg = self._writing_seg
+        src = self._video_src or seg
+        if seg is None or src is None or seg.info.get("system") or src.info.get("system"):
+            return False, "Kein Video aktiv."
+        self._pause_req = True
+        log.info("[%s] Pause angefordert", self.name)
+        return True, ""
+
+    def request_resume(self) -> tuple[bool, str]:
+        if not self._paused:
+            return True, ""
+        if self._switching or self._switch_pending:
+            return False, "Gerade läuft ein Wechsel."
+        if self._video_src is None:
+            return False, "Kein Video zum Fortsetzen."
+        self._paused = False
+        self._pause_req = False
+        self._seek_target = float(self._pause_position)
+        self._seek_base = float(self.next_offset)
+        self._last_end_offset = float(self.next_offset)
+        self._switch_mode = "seek"
+        self._switch_target = None
+        self._jump_uid = None
+        self._switch_pending = False
+        self._switching = True
+        self._switch_ack.clear()
+        self.skip_event.set()
+        self.state["detail"] = "Setze Wiedergabe fort …"
+        log.info("[%s] Wiedergabe fortsetzen bei %s", self.name, fmt_duration(self._pause_position))
+        return True, ""
 
     def can_repeat(self) -> bool:
         if self.kind != "mix":
@@ -1041,6 +1098,9 @@ class StreamWorker:
         self._seek_req = None
         self._seek_target = 0.0
         self._seek_base = 0.0
+        self._paused = False
+        self._pause_req = False
+        self._pause_info = None
         while not self.queue.empty():
             with contextlib.suppress(Exception):
                 seg = self.queue.get_nowait()
@@ -1149,6 +1209,9 @@ class StreamWorker:
                 self._switch_ack.set()
                 await asyncio.sleep(0.05)
                 continue
+            if self._paused:
+                await self._send_pause_slates()
+                continue
             try:
                 seg = await asyncio.wait_for(self.queue.get(), timeout=0.5)
             except asyncio.TimeoutError:
@@ -1187,6 +1250,7 @@ class StreamWorker:
             self._writing_seg = seg
             aborted = False
             seeked = False
+            paused_abort = False
             try:
                 ok = await self._send_file(seg.ts_path, allow_switch_abort=True)
             except SegmentSwitchAborted:
@@ -1195,8 +1259,39 @@ class StreamWorker:
             except SegmentSeekAborted:
                 seeked = True
                 ok = False
+            except SegmentPauseAborted:
+                paused_abort = True
+                ok = False
             finally:
                 self._writing_seg = None
+            if paused_abort:
+                elapsed = max(0.0, time.time() - float(info.get("started_at") or time.time()))
+                play_from = max(0.0, float(info.get("play_from") or 0.0))
+                dur = float(info.get("duration") or 0.0)
+                pos = min(dur, play_from + elapsed) if dur > 0 else play_from + elapsed
+                base = seg.info.get("offset")
+                if base is None:
+                    base = max(0.0, seg.next_offset - seg.duration)
+                new_offset = float(base) + elapsed + GAP
+                self.next_offset = new_offset
+                self._last_end_offset = new_offset
+                self._pause_position = pos
+                self._pause_req = False
+                self._paused = True
+                src = self._video_src
+                if src is not None and Path(seg.ts_path) != Path(src.ts_path):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(seg.ts_path)
+                pinfo = dict(info)
+                pinfo["position"] = round(pos, 2)
+                self._pause_info = pinfo
+                self.state["current"] = pinfo
+                self.state["position"] = round(pos, 2)
+                self.state["status"] = "paused"
+                self.state["detail"] = "Pausiert"
+                self._set_prefetch(None)
+                log.info("[%s] Pausiert bei %s", self.name, fmt_duration(pos))
+                continue
             if seeked:
                 # Aktuelles Video an der gewünschten Stelle fortsetzen (gleiche Quelle).
                 target = float(self._seek_req if self._seek_req is not None else 0.0)
@@ -1305,6 +1400,8 @@ class StreamWorker:
                         raise SegmentSwitchAborted()
                     if self._seek_req is not None:
                         raise SegmentSeekAborted()
+                    if self._pause_req:
+                        raise SegmentPauseAborted()
                     chunk = fh.read(CHUNK)
                     if not chunk:
                         break
@@ -1317,6 +1414,37 @@ class StreamWorker:
             if not self.stop_event.is_set():
                 log.debug("[%s] Schreiben zum Publisher abgebrochen: %s", self.name, exc)
             return False
+
+    async def _send_pause_slates(self) -> None:
+        """Während der Pause Startbild-Segmente senden, damit Publisher/RTSP verbunden bleiben."""
+        _, slate_dur = self.manager.slate_timing()
+        step = max(float(slate_dur), 0.5)
+        while not self.stop_event.is_set() and self._paused:
+            proc = self.proc
+            if proc is None or proc.returncode is not None:
+                raise PublisherStopped("Publisher wurde getrennt (keine Zuschauer mehr oder Stream beendet)")
+            offset = self.next_offset
+            self.next_offset = offset + step
+            self._last_end_offset = self.next_offset
+            try:
+                seg = await self.manager.make_slate_segment(self.cache_dir, offset, gap=0.0)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.debug("[%s] Pause-Slate fehlgeschlagen: %s", self.name, exc)
+                await self._sleep(0.2)
+                continue
+            self._writing_seg = seg
+            try:
+                await self._send_file(seg.ts_path, allow_switch_abort=True)
+            except SegmentSwitchAborted:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(seg.ts_path)
+                return
+            finally:
+                self._writing_seg = None
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(seg.ts_path)
 
     async def _sleep(self, seconds: float) -> None:
         with contextlib.suppress(asyncio.TimeoutError):
@@ -1795,6 +1923,9 @@ class StreamWorker:
             if self.skip_event.is_set():
                 await self._apply_switch()
                 continue
+            if self._paused:
+                await self._sleep(0.2)
+                continue
             if self.repeat_enabled:
                 if not self._repeat_synced:
                     await self._enter_repeat()
@@ -2098,7 +2229,7 @@ class StreamWorker:
             await self._sleep(0.2)
             if self.stop_event.is_set():
                 break
-            if self._remuxing or self._switching:
+            if self._remuxing or self._switching or self._paused:
                 continue
             if not self.queue.empty():
                 continue
@@ -3101,7 +3232,14 @@ class StreamWorker:
     def status(self) -> dict[str, Any]:
         st = dict(self.state)
         cur = self.state.get("current")
-        if cur:
+        if self._paused:
+            pcur = dict(self._pause_info or cur or {})
+            if pcur:
+                pcur["position"] = round(self._pause_position, 2)
+                st["current"] = pcur
+            st["status"] = "paused"
+            cur = None
+        elif cur:
             cur = dict(cur)
             elapsed = max(0.0, time.time() - float(cur.get("started_at") or time.time()))
             play_from = max(0.0, float(cur.get("play_from") or 0.0))
@@ -3974,6 +4112,7 @@ class WorkerManager:
         self._last_config_paths: set[str] = set()
         self._mix_idle_task: asyncio.Task | None = None
         self._mix_idle_since: float | None = None
+        self._mix_user_stopped = False
         self._mix_random_start: str | None = None
         self._rotation_order: list[str] = []
         self._rotation_order_key: tuple[str, ...] = ()
@@ -4327,7 +4466,9 @@ class WorkerManager:
                     self.workers.pop(MIX_STREAM, None)
                     self.preloader.kick()
             else:
-                if (worker is None or not worker.is_running()) and now >= self._next_start.get(MIX_STREAM, 0.0):
+                if self._mix_user_stopped:
+                    pass
+                elif (worker is None or not worker.is_running()) and now >= self._next_start.get(MIX_STREAM, 0.0):
                     self._start_locked(MIX_STREAM, "mix", None)
                     self._next_start[MIX_STREAM] = now + 3.0
             for dname in list(self._deferred_path_cfgs):
@@ -4429,6 +4570,7 @@ class WorkerManager:
         if path == MIX_STREAM:
             if not self.store.settings.get("mix_enabled", True):
                 raise WorkerError("Mix-Kanal ist deaktiviert")
+            self._mix_user_stopped = False
             async with self._lock:
                 worker = self.workers.get(MIX_STREAM)
                 if worker is not None and worker.is_running():
@@ -4606,6 +4748,49 @@ class WorkerManager:
             res["skipped"] = skipped
             res["skipped_count"] = len(skipped)
             return res
+
+    async def start_mix(self) -> dict[str, Any]:
+        """Play: Mix starten bzw. aus der Pause fortsetzen."""
+        if not self.store.settings.get("mix_enabled", True):
+            return {"ok": False, "detail": "Mix-Kanal ist deaktiviert."}
+        worker = self.workers.get(MIX_STREAM)
+        if worker is not None and worker.is_running():
+            if getattr(worker, "_paused", False):
+                ok, detail = worker.request_resume()
+                if not ok:
+                    return {"ok": False, "detail": detail}
+                return {"ok": True, "resumed": True}
+            return {"ok": True, "already_playing": True}
+        self._mix_user_stopped = False
+        try:
+            await self.ensure_on_demand(MIX_STREAM)
+        except (KeyError, WorkerError) as exc:
+            return {"ok": False, "detail": str(exc)}
+        self.kick()
+        return {"ok": True}
+
+    async def pause_mix(self) -> dict[str, Any]:
+        async with self._lock:
+            worker = self.workers.get(MIX_STREAM)
+            if worker is None or not worker.is_running():
+                return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
+            ok, detail = worker.request_pause()
+            if not ok:
+                return {"ok": False, "detail": detail}
+            return {"ok": True, "paused": True}
+
+    async def stop_mix(self) -> dict[str, Any]:
+        """Stop: Mix-Kanal anhalten (bleibt bis Play/neuen Zugriff gestoppt)."""
+        async with self._lock:
+            self._mix_user_stopped = True
+            worker = self.workers.get(MIX_STREAM)
+            if worker is not None:
+                await self._stop_locked(worker)
+            if self.store.settings.get("mix_on_demand", True):
+                await self._reset_ondemand_path(MIX_STREAM)
+            self._next_start.pop(MIX_STREAM, None)
+            self.preloader.kick()
+        return {"ok": True, "stopped": True}
 
     async def seek_current(self, position: float) -> dict[str, Any]:
         async with self._lock:

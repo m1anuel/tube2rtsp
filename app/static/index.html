@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=31">
+  <link rel="stylesheet" href="/static/style.css?v=32">
 </head>
 <body>
   <header class="topbar">
@@ -19,20 +19,6 @@
         </div>
       </div>
       <div class="topbar-actions">
-        <button id="btn-mix-next-video" class="btn btn-primary btn-topbar-icon" type="button" aria-label="Nächstes Video" data-tip="Nächstes Video" data-i18n-tip="btn_next_video_tip" data-i18n-aria="btn_next_video_tip">
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" aria-hidden="true">
-            <path d="M4.5 5.5v13l9-6.5-9-6.5z"/>
-            <path d="M15 5h2.6v14H15z"/>
-          </svg>
-        </button>
-        <button id="btn-mix-repeat-video" class="btn btn-topbar-icon btn-repeat" type="button" disabled aria-pressed="false" aria-label="Wiederholen" data-tip="Wiederholen" data-i18n-tip="btn_repeat_tip" data-i18n-aria="btn_repeat_tip">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M17 2l4 4-4 4"/>
-            <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
-            <path d="M7 22l-4-4 4-4"/>
-            <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
-          </svg>
-        </button>
         <a id="btn-open-player" class="btn btn-topbar-icon btn-player-link" href="/player" target="_blank" rel="noopener" aria-label="Player öffnen" data-tip="Player öffnen" data-i18n-tip="btn_player_tip" data-i18n-aria="btn_player_tip">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2.5" y="3.5" width="19" height="13.5" rx="2.5"/>
@@ -93,6 +79,23 @@
               <div id="mix-progress-knob" class="progress-knob"></div>
             </div>
             <div class="progress-meta"><span id="mix-position">0:00</span><span id="mix-duration">0:00</span></div>
+            <div class="player-controls" role="group" aria-label="Wiedergabe">
+              <button id="btn-mix-play" class="btn btn-control" type="button" aria-label="Play" data-tip="Play" data-i18n-tip="btn_play_tip" data-i18n-aria="btn_play_tip">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+              </button>
+              <button id="btn-mix-pause" class="btn btn-control" type="button" aria-label="Pause" data-tip="Pause" data-i18n-tip="btn_pause_tip" data-i18n-aria="btn_pause_tip">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+              </button>
+              <button id="btn-mix-stop" class="btn btn-control" type="button" aria-label="Stopp" data-tip="Stopp" data-i18n-tip="btn_stop_tip" data-i18n-aria="btn_stop_tip">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
+              </button>
+              <button id="btn-mix-next-video" class="btn btn-control btn-primary" type="button" aria-label="Nächstes Video" data-tip="Nächstes Video" data-i18n-tip="btn_next_video_tip" data-i18n-aria="btn_next_video_tip">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.5 5.5v13l9-6.5-9-6.5z"/><path d="M15 5h2.6v14H15z"/></svg>
+              </button>
+              <button id="btn-mix-repeat-video" class="btn btn-control btn-repeat" type="button" disabled aria-pressed="false" aria-label="Wiederholen" data-tip="Wiederholen" data-i18n-tip="btn_repeat_tip" data-i18n-aria="btn_repeat_tip">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              </button>
+            </div>
             <div id="mix-detail" class="detail"></div>
           </div>
           <div id="mix-playlist-card" class="mix-playlist-card">
@@ -247,6 +250,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=40"></script>
+  <script src="/static/app.js?v=41"></script>
 </body>
 </html>

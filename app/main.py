@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.36.1"
+APP_VERSION = "1.37.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -283,6 +283,7 @@ async def build_status() -> dict[str, Any]:
             "current": None, "pending": [], "prefetch": None, "cycle": None, "detail": "", "last_error": "",
             "played_count": 0, "failed_count": 0, "repeat": False, "running": False,
             "switch_pending": False, "switch_mode": None, "switch_target": None,
+            "manual_stopped": bool(getattr(manager, "_mix_user_stopped", False)),
         }
     mix_info = snap.get(MIX_STREAM, {})
     mix_status["readers"] = int(mix_info.get("readers", 0))
@@ -716,6 +717,27 @@ async def api_mix_next_video() -> dict[str, Any]:
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("detail") or "Nächstes Video nicht möglich")
     return res
+
+
+@app.post("/api/mix/play")
+async def api_mix_play() -> dict[str, Any]:
+    res = await app.state.manager.start_mix()
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("detail") or "Mix-Kanal kann nicht gestartet werden")
+    return res
+
+
+@app.post("/api/mix/pause")
+async def api_mix_pause() -> dict[str, Any]:
+    res = await app.state.manager.pause_mix()
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("detail") or "Pause nicht möglich")
+    return res
+
+
+@app.post("/api/mix/stop")
+async def api_mix_stop() -> dict[str, Any]:
+    return await app.state.manager.stop_mix()
 
 
 @app.post("/api/mix/seek")

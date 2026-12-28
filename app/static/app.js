@@ -8,6 +8,9 @@
       format_label: 'Format',
       brand_sub: 'Web-Videos als RTSP-Kanal für dein Homelab',
       nav_logs: 'Logs',
+      btn_play_tip: 'Play',
+      btn_pause_tip: 'Pause',
+      btn_stop_tip: 'Stopp',
       btn_next_video_tip: 'Nächstes Video',
       btn_repeat_tip: 'Wiederholen',
       btn_player_tip: 'Player öffnen',
@@ -82,6 +85,7 @@
       mix_pill_stopped: 'gestoppt',
       mix_pill_playing: 'läuft',
       mix_pill_starting: 'startet …',
+      mix_pill_paused: 'pausiert',
       mix_pill_error: 'Fehler',
       mix_pill_disabled: 'deaktiviert',
       mix_pill_idle: 'On-Demand · bereit',
@@ -99,6 +103,7 @@
       mix_idle_cycle: 'Wird beim Start des Mix-Kanals aufgebaut.',
       mix_stopped_title: 'Mix-Kanal ist gestoppt',
       mix_stopped_detail: 'Wird automatisch neu gestartet …',
+      mix_manual_stopped_detail: 'Gestoppt – Play startet die Wiedergabe.',
       mix_loading_next: 'Lade nächstes Video …',
       mix_starting: 'Starte Stream …',
       cycle_no_sites: 'Keine Seiten angelegt.',
@@ -257,6 +262,9 @@
       format_label: 'Format',
       brand_sub: 'Web videos as an RTSP channel for your homelab',
       nav_logs: 'Logs',
+      btn_play_tip: 'Play',
+      btn_pause_tip: 'Pause',
+      btn_stop_tip: 'Stop',
       btn_next_video_tip: 'Next video',
       btn_repeat_tip: 'Repeat',
       btn_player_tip: 'Open player',
@@ -331,6 +339,7 @@
       mix_pill_stopped: 'stopped',
       mix_pill_playing: 'running',
       mix_pill_starting: 'starting …',
+      mix_pill_paused: 'paused',
       mix_pill_error: 'Error',
       mix_pill_disabled: 'disabled',
       mix_pill_idle: 'On-demand · ready',
@@ -348,6 +357,7 @@
       mix_idle_cycle: 'Will be built when the mix channel starts.',
       mix_stopped_title: 'Mix channel is stopped',
       mix_stopped_detail: 'Restarting automatically …',
+      mix_manual_stopped_detail: 'Stopped – press Play to start playback.',
       mix_loading_next: 'Loading next video …',
       mix_starting: 'Starting stream …',
       cycle_no_sites: 'No sites configured.',
@@ -798,6 +808,7 @@
     let ptext = t('mix_pill_stopped');
     if (status === 'playing') { pcls = 'pill-green'; ptext = t('mix_pill_playing'); }
     else if (status === 'starting') { pcls = 'pill-amber'; ptext = t('mix_pill_starting'); }
+    else if (status === 'paused') { pcls = 'pill-amber'; ptext = t('mix_pill_paused'); }
     else if (status === 'error') { pcls = 'pill-red'; ptext = t('mix_pill_error'); }
     else if (status === 'idle') { pcls = 'pill-muted'; ptext = t('mix_pill_idle'); }
     else if (status === 'disabled' || enabled === false) { pcls = 'pill-muted'; ptext = t('mix_pill_disabled'); }
@@ -816,6 +827,32 @@
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
     const mixRunning = ['playing', 'starting'].includes(status);
+    const mixActive = ['playing', 'starting', 'paused'].includes(status);
+    const playBtn = $('#btn-mix-play');
+    if (playBtn) {
+      playBtn.disabled = !(enabled !== false && status !== 'playing' && status !== 'starting');
+      const tip = t('btn_play_tip');
+      playBtn.dataset.tip = tip;
+      playBtn.title = tip;
+      playBtn.setAttribute('aria-label', tip);
+    }
+    const pauseBtn = $('#btn-mix-pause');
+    if (pauseBtn) {
+      const cur0 = mt.current;
+      pauseBtn.disabled = !(enabled !== false && status === 'playing' && cur0 && !cur0.system && !mt.repeat);
+      const tip = t('btn_pause_tip');
+      pauseBtn.dataset.tip = tip;
+      pauseBtn.title = tip;
+      pauseBtn.setAttribute('aria-label', tip);
+    }
+    const stopBtn = $('#btn-mix-stop');
+    if (stopBtn) {
+      stopBtn.disabled = !(enabled !== false && mixActive);
+      const tip = t('btn_stop_tip');
+      stopBtn.dataset.tip = tip;
+      stopBtn.title = tip;
+      stopBtn.setAttribute('aria-label', tip);
+    }
     const nextVideoBtn = $('#btn-mix-next-video');
     if (nextVideoBtn) {
       nextVideoBtn.disabled = !(enabled !== false && mixRunning);
@@ -887,7 +924,7 @@
         S.mixPos = { key: cur.title + '|' + cur.started_at, posBase: pos, perfBase: performance.now(), dur };
       }
       const pct = dur > 0 ? Math.min(100, (pos / dur) * 100) : 0;
-      const canSeek = !cur.system && dur > 1 && enabled !== false && mixRunning && !mt.repeat;
+      const canSeek = !cur.system && dur > 1 && enabled !== false && mixActive && !mt.repeat;
       if (trackEl) {
         trackEl.classList.toggle('interactive', !!canSeek);
         trackEl.setAttribute('aria-valuemax', String(Math.round(dur)));
@@ -943,7 +980,7 @@
         idleMode = true;
       } else if (status === 'stopped') {
         titleEl.textContent = t('mix_stopped_title');
-        detailEl.textContent = t('mix_stopped_detail');
+        detailEl.textContent = mt.manual_stopped ? t('mix_manual_stopped_detail') : t('mix_stopped_detail');
         detailEl.classList.remove('error');
       } else {
         titleEl.textContent = pf ? t('mix_loading_next') : (trBackend(mt.detail) || t('mix_starting'));
@@ -1100,6 +1137,7 @@
   function tickMixProgress() {
     if (!S.mixPos || !S.status || !S.status.mix || !S.status.mix.current) return;
     if (S.seekDrag) return;
+    if (S.status.mix.status === 'paused') return;
     const base = S.mixPos;
     const dur = Number(base.dur) || 0;
     const pos = Math.min(dur || 0, base.posBase + (performance.now() - base.perfBase) / 1000);
@@ -2015,6 +2053,18 @@
       } catch (err) { toast(err.message, true); }
     });
 
+    $('#btn-mix-play').addEventListener('click', async () => {
+      try { await api('/api/mix/play', { method: 'POST' }); await refreshStatus(); }
+      catch (e) { toast(e.message, true); }
+    });
+    $('#btn-mix-pause').addEventListener('click', async () => {
+      try { await api('/api/mix/pause', { method: 'POST' }); await refreshStatus(); }
+      catch (e) { toast(e.message, true); }
+    });
+    $('#btn-mix-stop').addEventListener('click', async () => {
+      try { await api('/api/mix/stop', { method: 'POST' }); await refreshStatus(); }
+      catch (e) { toast(e.message, true); }
+    });
     $('#btn-mix-next-video').addEventListener('click', async () => {
       try {
         await api('/api/mix/next-video', { method: 'POST' });
