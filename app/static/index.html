@@ -157,14 +157,9 @@
           <small data-i18n="set_download_limit_help">Globales Limit für alle Downloads (Vorladen und Wiedergabe) in Mbit/s – wie die Angabe beim Internetanschluss. Das jeweils nächste Video lädt ohne Limit, weitere Vorladungen werden gedrosselt. 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.</small>
         </label>
         <label class="field">
-          <span data-i18n="set_mix_ondemand_label">Mix-Kanal On-Demand: Nachlauf ohne Zuschauer (Minuten, 5er-Schritte)</span>
-          <input id="set-mix-ondemand-min" name="mix_ondemand_minutes" type="number" min="5" max="1440" step="5">
-          <small data-i18n="set_mix_ondemand_help">Nur aktiv, wenn „Mix-Kanal On-Demand“ eingeschaltet ist: So viele Minuten läuft der Mix nach dem Trennen des letzten Zuschauers weiter, bevor er stoppt (einstellbar in 5-Minuten-Schritten).</small>
-        </label>
-        <label class="field">
-          <span data-i18n="set_ondemand_label">On-Demand-Seitenkanäle: Nachlauf ohne Zuschauer (Sekunden)</span>
-          <input id="set-ondemand-close" name="ondemand_close_after" type="number" min="5" max="3600" step="5">
-          <small data-i18n="set_ondemand_help">So lange laufen die On-Demand-Streams der einzelnen Seiten nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen.</small>
+          <span data-i18n="set_ondemand_label">On-Demand (Mix + Seitenkanäle): Nachlauf ohne Zuschauer (Minuten, 5er-Schritte)</span>
+          <input id="set-ondemand-min" name="ondemand_minutes" type="number" min="5" max="1440" step="5">
+          <small data-i18n="set_ondemand_help">Gilt für Mix- und Seitenkanäle: So viele Minuten laufen On-Demand-Streams nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen (einstellbar in 5-Minuten-Schritten).</small>
         </label>
         <div class="field checks">
           <label class="check"><input id="set-mix" name="mix_enabled" type="checkbox"> <span data-i18n="chk_mix">Mix-Kanal aktiv</span></label>
@@ -224,6 +219,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=24"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 </html>

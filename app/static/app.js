@@ -40,10 +40,8 @@
       set_preload_help: 'So viele kommende Videos werden insgesamt vorbereitet – bereits fertige Folgevideos in der Mix-Warteschlange zählen mit. Sind genug Videos da, wird nichts weiter nachgeladen (0 = aus).',
       set_download_limit_label: 'Download-Geschwindigkeit max. (Mbit/s)',
       set_download_limit_help: 'Globales Limit für alle Downloads (Vorladen und Wiedergabe) in Mbit/s – wie die Angabe beim Internetanschluss. Das jeweils nächste Video lädt ohne Limit, weitere Vorladungen werden gedrosselt. 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.',
-      set_mix_ondemand_label: 'Mix-Kanal On-Demand: Nachlauf ohne Zuschauer (Minuten, 5er-Schritte)',
-      set_mix_ondemand_help: 'Nur aktiv, wenn „Mix-Kanal On-Demand“ eingeschaltet ist: So viele Minuten läuft der Mix nach dem Trennen des letzten Zuschauers weiter, bevor er stoppt (einstellbar in 5-Minuten-Schritten).',
-      set_ondemand_label: 'On-Demand-Seitenkanäle: Nachlauf ohne Zuschauer (Sekunden)',
-      set_ondemand_help: 'So lange laufen die On-Demand-Streams der einzelnen Seiten nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen.',
+      set_ondemand_label: 'On-Demand (Mix + Seitenkanäle): Nachlauf ohne Zuschauer (Minuten, 5er-Schritte)',
+      set_ondemand_help: 'Gilt für Mix- und Seitenkanäle: So viele Minuten laufen On-Demand-Streams nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen (einstellbar in 5-Minuten-Schritten).',
       chk_mix: 'Mix-Kanal aktiv',
       chk_mix_ondemand: 'Mix-Kanal On-Demand (startet bei Zugriff, stoppt ohne Zuschauer)',
       chk_preload: 'Vorladen aktiv (Vorrat im Hintergrund aufbauen)',
@@ -283,10 +281,8 @@
       set_preload_help: 'Total number of upcoming videos prepared in advance; already finished videos in the mix queue count toward this total. Nothing extra is downloaded once enough videos are ready (0 = off).',
       set_download_limit_label: 'Max download speed (Mbit/s)',
       set_download_limit_help: 'Global limit for all downloads (preload and playback) in Mbit/s, like your internet connection speed. The next video to be played always loads without limit; further preloads are throttled. 0 = unlimited; parallel connections share the limit.',
-      set_mix_ondemand_label: 'Mix channel on-demand: grace period without viewers (minutes, 5-minute steps)',
-      set_mix_ondemand_help: 'Only applies when “Mix channel on-demand” is enabled: how many minutes the mix keeps running after the last viewer disconnects before stopping (settable in 5-minute steps).',
-      set_ondemand_label: 'On-demand site channels: grace period without viewers (seconds)',
-      set_ondemand_help: 'How long per-site on-demand streams keep running after the last viewer disconnects before stopping.',
+      set_ondemand_label: 'On-demand (mix + site channels): grace period without viewers (minutes, 5-minute steps)',
+      set_ondemand_help: 'Applies to mix and site channels: how many minutes on-demand streams keep running after the last viewer disconnects before stopping (settable in 5-minute steps).',
       chk_mix: 'Mix channel enabled',
       chk_mix_ondemand: 'Mix channel on-demand (starts on access, stops without viewers)',
       chk_preload: 'Preload enabled (build pool in the background)',
@@ -889,7 +885,7 @@
         detailEl.textContent = t('mix_disabled_detail');
         detailEl.classList.remove('error');
       } else if (status === 'idle') {
-        const mins = (st.settings && st.settings.mix_ondemand_minutes) || 5;
+        const mins = (st.settings && st.settings.ondemand_minutes) || 5;
         titleEl.textContent = t('mix_idle_title');
         detailEl.textContent = t('mix_idle_detail', { n: mins });
         detailEl.classList.remove('error');
@@ -1245,8 +1241,7 @@
     $('#set-min-duration').value = settings.min_video_minutes ?? 0;
     $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
-    $('#set-ondemand-close').value = settings.ondemand_close_after ?? 120;
-    $('#set-mix-ondemand-min').value = settings.mix_ondemand_minutes ?? 5;
+    $('#set-ondemand-min').value = settings.ondemand_minutes ?? 5;
     $('#set-mix').checked = settings.mix_enabled !== false;
     $('#set-mix-ondemand').checked = settings.mix_on_demand !== false;
     $('#set-preload').checked = settings.preload_enabled !== false;
@@ -1263,8 +1258,7 @@
       min_video_minutes: Math.max(0, Math.min(600, parseInt($('#set-min-duration').value, 10) || 0)),
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
-      ondemand_close_after: Math.max(5, Math.min(3600, Math.round((parseInt($('#set-ondemand-close').value, 10) || 120) / 5) * 5)),
-      mix_ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-mix-ondemand-min').value, 10) || 5) / 5) * 5)),
+      ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-ondemand-min').value, 10) || 5) / 5) * 5)),
       mix_enabled: $('#set-mix').checked,
       mix_on_demand: $('#set-mix-ondemand').checked,
       preload_enabled: $('#set-preload').checked,

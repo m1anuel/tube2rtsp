@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.24.2"
+APP_VERSION = "1.25.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -658,9 +658,8 @@ async def api_settings_put(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     mix_mode_changed = bool(old.get("mix_on_demand", True)) != bool(new.get("mix_on_demand", True))
     if mix_mode_changed:
         await app.state.manager.apply_mix_mode()
-    if (int(old.get("ondemand_close_after", 120)) != int(new.get("ondemand_close_after", 120))
-            or int(old.get("mix_ondemand_minutes", 5)) != int(new.get("mix_ondemand_minutes", 5))):
-        # MediaMTX-Pfade sofort mit dem neuen On-Demand-Nachlauf aktualisieren.
+    if int(old.get("ondemand_minutes", 5)) != int(new.get("ondemand_minutes", 5)):
+        # MediaMTX-Pfade (Mix + Seitenkanäle) sofort mit dem neuen On-Demand-Nachlauf aktualisieren.
         await app.state.manager.sync_paths()
     if int(old.get("min_video_minutes", 0)) != int(new.get("min_video_minutes", 0)):
         # Mindestdauer geändert: gefilterte Videos neu bewerten und Vorrat neu aufbauen.

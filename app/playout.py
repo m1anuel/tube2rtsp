@@ -3327,9 +3327,10 @@ class WorkerManager:
         }
 
     def _ondemand_cfg(self, close_after: int | None = None) -> dict[str, Any]:
-        """On-Demand-Pfad (startet bei Zugriff, stoppt nach dem Nachlauf ohne Zuschauer)."""
+        """On-Demand-Pfad (startet bei Zugriff, stoppt nach dem gemeinsamen Nachlauf ohne Zuschauer)."""
         if close_after is None:
-            close_after = max(5, min(3600, int(self.store.settings.get("ondemand_close_after", 120) or 120)))
+            minutes = max(5, min(1440, int(self.store.settings.get("ondemand_minutes", 5) or 5)))
+            close_after = minutes * 60
         return {
             "source": "publisher",
             "runOnDemand": ONDEMAND_CMD,
@@ -3342,8 +3343,7 @@ class WorkerManager:
     def _mix_path_cfg(self) -> dict[str, Any]:
         """Mix-Pfad: On-Demand (einstellbarer Nachlauf in 5-Minuten-Schritten) oder dauerhaft live."""
         if self.store.settings.get("mix_on_demand", True):
-            minutes = max(5, min(1440, int(self.store.settings.get("mix_ondemand_minutes", 5) or 5)))
-            return self._ondemand_cfg(close_after=minutes * 60)
+            return self._ondemand_cfg()
         return self._live_path_cfg()
 
     async def sync_paths(self) -> None:
@@ -3508,7 +3508,7 @@ class WorkerManager:
                     continue
                 if self._mix_idle_since is None:
                     self._mix_idle_since = now
-                minutes = max(5, min(1440, int(self.store.settings.get("mix_ondemand_minutes", 5) or 5)))
+                minutes = max(5, min(1440, int(self.store.settings.get("ondemand_minutes", 5) or 5)))
                 grace = minutes * 60.0
                 if now - self._mix_idle_since >= grace:
                     log.info(
