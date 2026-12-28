@@ -1553,11 +1553,23 @@ class StreamWorker:
             duration=float(clip_dur), next_offset=new_offset + float(clip_dur) + GAP,
         )
 
+    async def _retime_any(self, seg: Segment, new_offset: float, **kwargs: Any) -> Segment:
+        """Retime inkl. noch ausstehendem Tonversatz (schneller Pfad ohne ffprobe)."""
+        sync = float(seg.info.get("audio_sync_pending") or 0.0)
+        sync_dur = float(seg.info.get("audio_sync_duration") or seg.duration or 0.0)
+        seg.info.pop("audio_sync_pending", None)
+        seg.info.pop("audio_sync_duration", None)
+        kwargs.setdefault("probe", False)
+        return await self._retime_segment(
+            seg, new_offset, audio_sync=sync, audio_sync_duration=sync_dur, **kwargs,
+        )
+
     async def _retime_segment(
         self, seg: Segment, new_offset: float,
         keep_src: bool = False, info_extra: dict[str, Any] | None = None,
         new_uid: str | None = None, out_dir: Path | None = None,
         audio_sync: float = 0.0, audio_sync_duration: float = 0.0,
+        probe: bool = True,
     ) -> Segment:
         """Bereits remuxtes Segment auf die neue Zeitachse setzen.
 
@@ -1612,11 +1624,12 @@ class StreamWorker:
                 out.unlink()
             raise
         dur = seg.duration
-        try:
-            probe = await self._ffprobe_json(out)
-            dur = float((probe.get("format") or {}).get("duration") or dur)
-        except Exception:
-            pass
+        if probe:
+            try:
+                pdata = await self._ffprobe_json(out)
+                dur = float((pdata.get("format") or {}).get("duration") or dur)
+            except Exception:
+                pass
         info = dict(seg.info)
         if info_extra:
             info.update(info_extra)
@@ -1673,7 +1686,7 @@ class StreamWorker:
                         os.remove(qseg.ts_path)
                     continue
                 try:
-                    retimed = await self._retime_segment(qseg, running)
+                    retimed = await self._retime_any(qseg, running)
                 except asyncio.CancelledError:
                     self._drop_segment(qseg, remember_snap=False)
                     for rest in queued[pos + 1:]:
@@ -1746,7 +1759,7 @@ class StreamWorker:
             keep_ok = False
             if keep is not None:
                 try:
-                    retimed = await self._retime_segment(keep, running)
+                    retimed = await self._retime_any(keep, running)
                 except asyncio.CancelledError:
                     self._drop_segment(keep, remember_snap=False)
                     for rest in after:
@@ -1766,7 +1779,7 @@ class StreamWorker:
             if keep_ok:
                 for pos, qseg in enumerate(after):
                     try:
-                        retimed = await self._retime_segment(qseg, running)
+                        retimed = await self._retime_any(qseg, running)
                     except asyncio.CancelledError:
                         self._drop_segment(qseg, remember_snap=False)
                         for rest in after[pos + 1:]:
@@ -1827,7 +1840,7 @@ class StreamWorker:
         new_seg: Segment | None = None
         if keep is not None:
             try:
-                new_seg = await self._retime_segment(keep, base)
+                new_seg = await self._retime_any(keep, base)
             except asyncio.CancelledError:
                 self._drop_segment(keep)
                 raise
@@ -2485,10 +2498,26 @@ class StreamWorker:
                 uid=item.uid, info=info, ts_path=str(src),
                 duration=float(dur), next_offset=offset + float(dur) + GAP,
             )
-            seg = await self._retime_segment(
-                pseudo, offset, keep_src=True, out_dir=out_dir,
-                audio_sync=sync_seconds, audio_sync_duration=sync_duration,
-            )
+            if self._switch_pending and self.kind == "mix":
+                # Ziel für einen anstehenden Wechsel: noch nicht neu takten; das passiert
+                # direkt beim Umschalten (_apply_switch) – spart einen kompletten Remux.
+                raw_path = out_dir / f"raw-{time.time_ns()}.ts"
+                try:
+                    os.link(src, raw_path)
+                except OSError:
+                    shutil.copyfile(src, raw_path)
+                info["audio_sync_pending"] = sync_seconds
+                info["audio_sync_duration"] = sync_duration
+                info["size"] = raw_path.stat().st_size
+                seg = Segment(
+                    uid=item.uid, info=info, ts_path=str(raw_path),
+                    duration=float(dur), next_offset=offset + float(dur) + GAP,
+                )
+            else:
+                seg = await self._retime_segment(
+                    pseudo, offset, keep_src=True, out_dir=out_dir,
+                    audio_sync=sync_seconds, audio_sync_duration=sync_duration, probe=False,
+                )
             self.next_offset = seg.next_offset
         finally:
             self._remuxing = False

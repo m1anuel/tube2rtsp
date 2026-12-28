@@ -737,6 +737,14 @@
     }
   }
 
+  async function refreshBurst(durationMs = 2600, stepMs = 250) {
+    const t0 = performance.now();
+    while (performance.now() - t0 < durationMs) {
+      await new Promise((r) => setTimeout(r, stepMs));
+      await refreshStatus();
+    }
+  }
+
   function renderTopbar() {
     const st = S.status;
     if (!st) return;
@@ -1955,6 +1963,7 @@
         const res = await api('/api/mix/play-video', { method: 'POST', body: JSON.stringify({ uid }) });
         toast(t('toast_play_selected', { title: String(res.title || '').slice(0, 60) }));
         await refreshStatus();
+        refreshBurst();
       } catch (err) { toast(err.message, true); }
     }
     const seekTrack = $('#mix-progress-track');
@@ -2053,6 +2062,7 @@
         toast(t('toast_next_video'));
         S.lastSitesSig = '';
         await refreshStatus();
+        refreshBurst();
       } catch (e) { toast(e.message, true); }
     });
     $('#btn-mix-repeat-video').addEventListener('click', async () => {
@@ -2145,7 +2155,7 @@
     }
     await refreshStatus();
     await loadLogs();
-    setInterval(refreshStatus, 2000);
+    setInterval(refreshStatus, 1000);
     setInterval(tickMixProgress, 250);
     setInterval(() => { if (!document.hidden) loadLogs(true); }, 6000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshStatus(); });
