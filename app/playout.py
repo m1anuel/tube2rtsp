@@ -4090,7 +4090,7 @@ class PreloadManager:
         if entry.state == "ready":
             return "ready"
         if entry.state == "waiting":
-            return "loading"
+            return "waiting"
         if entry.state == "preparing":
             if entry.processing:
                 return "processing"

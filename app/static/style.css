@@ -402,6 +402,8 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 .pending li .p-dur { color: var(--muted); font-size: 0.75rem; margin-left: 5px; white-space: nowrap; }
 .p-icon { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; vertical-align: -3px; flex: none; }
 .p-icon svg { width: 15px; height: 15px; display: block; }
+.p-wait { color: var(--faint); }
+.p-wait svg { opacity: .8; }
 .p-spinner { color: #93c5fd; }
 .p-spinner svg { animation: p-spin .9s linear infinite; }
 .p-gear { color: #fbbf24; }

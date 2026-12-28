@@ -116,6 +116,7 @@
       cycle_random: ' · Zufall',
       rotation_mode_saved: 'Seitenrotation: {mode}',
       pending_ready: 'Bereit zum Abspielen',
+      pending_phase_waiting: 'Wartet',
       pending_phase_loading: 'Lädt …',
       pending_phase_processing: 'Wird bearbeitet …',
       pending_loading: '(lädt{pct})',
@@ -370,6 +371,7 @@
       cycle_random: ' · random',
       rotation_mode_saved: 'Site rotation: {mode}',
       pending_ready: 'Ready to play',
+      pending_phase_waiting: 'Waiting',
       pending_phase_loading: 'Loading …',
       pending_phase_processing: 'Processing …',
       pending_loading: '(loading{pct})',
@@ -770,6 +772,7 @@
   const ICON_SPINNER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/></svg>';
   const ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
   const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  const ICON_WAIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
 
   function stepPhase(detail, fallback = 'processing') {
     const d = String(detail || '').trim().toLowerCase();
@@ -785,6 +788,10 @@
   }
 
   function phaseIcon(phase) {
+    if (phase === 'waiting') {
+      const label = esc(t('pending_phase_waiting'));
+      return `<span class="p-icon p-wait" role="img" title="${label}" aria-label="${label}">${ICON_WAIT}</span>`;
+    }
     if (phase === 'loading') {
       const label = esc(t('pending_phase_loading'));
       return `<span class="p-icon p-spinner" role="img" title="${label}" aria-label="${label}">${ICON_SPINNER}</span>`;
@@ -1046,6 +1053,7 @@
       let phase = p.phase;
       if (!phase) {
         if (p.state === 'ready' || p.state === 'queued') phase = 'ready';
+        else if (p.state === 'waiting') phase = 'waiting';
         else if (p.state === 'preparing') phase = stepPhase(p.detail, 'processing');
         else phase = 'ready';
       }
