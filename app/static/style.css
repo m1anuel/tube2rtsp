@@ -314,6 +314,10 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 .mix-playlist .pl-item.is-next {
   background: rgba(168, 85, 247, 0.12); border-color: rgba(168, 85, 247, 0.38);
 }
+.mix-playlist .pl-item.is-selectable { cursor: pointer; transition: background 0.15s, border-color 0.15s, transform 0.15s; }
+.mix-playlist .pl-item.is-selectable:hover { background: rgba(168, 85, 247, 0.16); border-color: rgba(168, 85, 247, 0.5); }
+.mix-playlist .pl-item.is-selectable:focus-visible { outline: 2px solid rgba(196, 181, 253, 0.8); outline-offset: 2px; }
+.mix-playlist .pl-item.is-selectable:active { transform: scale(0.995); }
 .mix-playlist .pl-idx {
   color: var(--faint); font-size: 0.76rem; font-variant-numeric: tabular-nums;
   text-align: right; padding-top: 2px;

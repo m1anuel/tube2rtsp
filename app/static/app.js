@@ -19,6 +19,8 @@
       mix_rotation: 'Rotation',
       mix_next: 'Nächstes',
       mix_playlist: 'Playlist',
+      pl_play_title: 'Dieses Video als Nächstes abspielen',
+      toast_play_selected: 'Spiele „{title}“ als Nächstes.',
       mix_up_next: 'Danach',
       hint_passthrough: 'Pass-through: Video wird nicht neu kodiert, Ton auf einheitliche Lautheit normalisiert (AAC).',
       sites_title: 'Seiten',
@@ -265,6 +267,8 @@
       mix_rotation: 'Rotation',
       mix_next: 'Next',
       mix_playlist: 'Playlist',
+      pl_play_title: 'Play this video next',
+      toast_play_selected: 'Playing “{title}” next.',
       mix_up_next: 'Up next',
       hint_passthrough: 'Pass-through: video is not re-encoded, audio is normalized to consistent loudness (AAC).',
       sites_title: 'Sites',
@@ -862,14 +866,9 @@
       bar.style.width = (dur > 0 ? Math.min(100, (pos / dur) * 100) : 0) + '%';
       posEl.textContent = fmtDur(pos);
       durEl.textContent = fmtDur(dur);
-      let detHtml = '';
-      if (mt.prefetch) {
-        detHtml = phaseIcon(prefetchPhase(mt.prefetch))
-          + `<span>${esc(t('mix_prefetch_next') + prefetchText(mt.prefetch))}</span>`;
-      } else if (cur.system && mt.detail) {
-        detHtml = phaseIcon(stepPhase(mt.detail)) + `<span>${esc(trBackend(mt.detail))}</span>`;
-      }
-      detailEl.innerHTML = detHtml;
+      detailEl.innerHTML = cur.system && mt.detail
+        ? phaseIcon(stepPhase(mt.detail)) + `<span>${esc(trBackend(mt.detail))}</span>`
+        : '';
       detailEl.classList.remove('error');
     } else {
       S.mixPos = null;
@@ -967,7 +966,11 @@
         state += `<span class="p-pct">${p.pct} %</span>`;
       }
       const badge = idx === 0 ? `<span class="pl-next-badge">${esc(t('mix_next'))}</span>` : '';
-      return `<li class="pl-item${idx === 0 ? ' is-next' : ''}">`
+      const selectable = !!(p.uid && phase === 'ready');
+      const attrs = selectable
+        ? ` class="pl-item is-selectable${idx === 0 ? ' is-next' : ''}" data-play-uid="${esc(p.uid)}" role="button" tabindex="0" title="${esc(t('pl_play_title'))}" aria-label="${esc(t('pl_play_title') + ': ' + (p.title || ''))}"`
+        : ` class="pl-item${idx === 0 ? ' is-next' : ''}"`;
+      return `<li${attrs}>`
         + `<span class="pl-idx">${idx + 1}</span>`
         + `<div class="pl-body"><div class="pl-line">${badge}<span class="p-site">${esc(p.site_name || '')}</span>${dur}</div>`
         + `<div class="pl-title">${esc(p.title || '')}</div></div>`
@@ -1826,6 +1829,26 @@
     $('#sites-list').addEventListener('click', onSitesClick);
     $('#sites-list').addEventListener('change', onSitesChange);
     $('#settings-form').addEventListener('submit', onSettingsSubmit);
+    async function playPlaylistItem(uid) {
+      if (!uid) return;
+      try {
+        const res = await api('/api/mix/play-video', { method: 'POST', body: JSON.stringify({ uid }) });
+        toast(t('toast_play_selected', { title: String(res.title || '').slice(0, 60) }));
+        await refreshStatus();
+      } catch (err) { toast(err.message, true); }
+    }
+    $('#mix-playlist').addEventListener('click', (e) => {
+      const item = e.target.closest('.pl-item.is-selectable');
+      if (!item) return;
+      playPlaylistItem(item.dataset.playUid);
+    });
+    $('#mix-playlist').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const item = e.target.closest('.pl-item.is-selectable');
+      if (!item) return;
+      e.preventDefault();
+      playPlaylistItem(item.dataset.playUid);
+    });
     $('#mix-rotation-mode').addEventListener('click', async (e) => {
       const btn = e.target.closest('.mode-btn');
       if (!btn) return;

@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.31.0"
+APP_VERSION = "1.32.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -292,6 +292,7 @@ async def build_status() -> dict[str, Any]:
     upcoming: list[dict[str, Any]] = []
     for p in mix_status.get("pending", []) or []:
         upcoming.append({
+            "uid": p.get("uid", ""),
             "title": p.get("title", ""), "site_id": p.get("site_id", ""),
             "site_name": p.get("site_name", ""), "duration": p.get("duration", ""),
             "state": "queued", "phase": "ready", "pct": None, "detail": "",
@@ -303,6 +304,7 @@ async def build_status() -> dict[str, Any]:
     prep_entry = manager.preloader.entries.get(prep_uid) if prep_uid else None
     if prep_entry is not None and prep_entry.state in ("preparing", "ready"):
         upcoming.append({
+            "uid": prep_entry.item.uid,
             "title": prep_entry.item.title, "site_id": prep_entry.site_id,
             "site_name": prep_entry.item.site_name, "duration": prep_entry.item.duration,
             "state": prep_entry.state, "phase": manager.preloader._entry_phase(prep_entry),
@@ -312,6 +314,7 @@ async def build_status() -> dict[str, Any]:
         pf = mix_status.get("prefetch")
         if isinstance(pf, dict) and pf.get("title"):
             upcoming.append({
+                "uid": prep_uid or "",
                 "title": pf.get("title", ""), "site_id": "",
                 "site_name": pf.get("site_name", ""), "duration": "",
                 "state": "preparing", "phase": pf.get("phase") or "processing",
@@ -698,6 +701,14 @@ async def api_mix_next_video() -> dict[str, Any]:
     res = await app.state.manager.skip_to_next_video()
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("detail") or "Nächstes Video nicht möglich")
+    return res
+
+
+@app.post("/api/mix/play-video")
+async def api_mix_play_video(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    res = await app.state.manager.play_upcoming(str(body.get("uid") or ""))
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("detail") or "Video kann nicht abgespielt werden")
     return res
 
 

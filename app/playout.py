@@ -619,8 +619,11 @@ class StreamWorker:
         self._switching = False
         self._switch_pending = False              # Wechsel angefordert, Ziel wird noch vorbereitet
         self._switch_req_event = asyncio.Event()  # weckt Producer bei ausstehendem Seitenwechsel
-        self._switch_mode: str | None = None      # "site" | "video"
+        self._switch_mode: str | None = None      # "site" | "video" | "jump"
         self._switch_target: str | None = None
+        self._jump_uid: str | None = None
+        self._jump_site_id: str | None = None
+        self._jump_site_count: int | None = None
         self._epoch = 0
         self._pick_seq = 0
         self._pick_snapshots: dict[str, tuple[int, str | None, int]] = {}
@@ -701,6 +704,92 @@ class StreamWorker:
             else:
                 self._drop_segment(qseg)
         self.pending_infos.clear()
+
+    def _queued_segments(self) -> list[Segment]:
+        return list(self.queue._queue)
+
+    def _drain_queue_for_jump(self) -> None:
+        """Wartende Vorschau-Segmente vor dem Playlist-Ziel verwerfen (ohne Rotations-Rücknahme)."""
+        while True:
+            try:
+                qseg = self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if qseg.info.get("system"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(qseg.ts_path)
+            else:
+                self._drop_segment(qseg, remember_snap=False)
+        self.pending_infos.clear()
+
+    def request_play_queued(self, uid: str) -> bool:
+        """Playlist-Auswahl: ein bereits fertiges, wartendes Segment sofort als Nächstes spielen."""
+        if self.kind != "mix" or self._switching:
+            return False
+        segs = self._queued_segments()
+        idx = next((i for i, seg in enumerate(segs) if seg.uid == uid), None)
+        if idx is None:
+            return False
+        if self.repeat_enabled or self._repeat_synced or self._repeat_template is not None:
+            self._clear_repeat_state()
+        remaining: list[Segment] = []
+        for i, seg in enumerate(segs):
+            real = not seg.info.get("system") and not seg.info.get("repeat_copy")
+            if i < idx:
+                if real:
+                    self._drop_segment(seg, remember_snap=False)
+                else:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(seg.ts_path)
+            elif i == idx or real:
+                remaining.append(seg)
+            else:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(seg.ts_path)
+        while True:
+            try:
+                self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        for seg in remaining:
+            self.queue.put_nowait(seg)
+        self.pending_infos.clear()
+        for seg in remaining:
+            self.pending_infos.append(dict(seg.info))
+        self._switch_mode = "jump"
+        self._jump_uid = uid
+        self._jump_site_id = None
+        self._jump_site_count = None
+        self._switch_target = None
+        self._epoch += 1
+        self._switch_ack.clear()
+        self._drop_snaps = []
+        self._switch_pending = False
+        self._switching = True
+        self.skip_event.set()
+        log.info("[%s] Playlist-Auswahl angefordert", self.name)
+        return True
+
+    def request_play_preloaded(self, uid: str) -> bool:
+        """Playlist-Auswahl: ein vorgeladenes Video als Nächstes vorbereiten und sanft umschalten."""
+        if self.kind != "mix" or self._switching:
+            return False
+        if self.repeat_enabled or self._repeat_synced or self._repeat_template is not None:
+            self._clear_repeat_state()
+        self._switch_mode = "jump"
+        self._jump_uid = uid
+        self._switch_target = None
+        self._epoch += 1
+        self._switch_ack.clear()
+        self._drop_snaps = []
+        self._drain_queue_for_jump()
+        self._switch_pending = True
+        self._switch_req_event.set()
+        log.info(
+            "[%s] Playlist-Auswahl angefordert – aktuelles Video läuft weiter, bis das Ziel bereit ist",
+            self.name,
+        )
+        return True
 
     def request_next_site(self, site_id: str) -> None:
         """Mix-Stream auf die nächste Seite umschalten.
@@ -1195,6 +1284,101 @@ class StreamWorker:
                 queued.append(self.queue.get_nowait())
             except asyncio.QueueEmpty:
                 break
+        base = self._last_end_offset
+        if mode == "jump":
+            # Playlist-Auswahl: Zielsegment (UID) als Nächstes übernehmen; weitere
+            # wartende Segmente danach erhalten eine fortlaufende neue Zeitachse.
+            target_uid = self._jump_uid
+            keep: Segment | None = None
+            after: list[Segment] = []
+            found = False
+            for qseg in queued:
+                real = not qseg.info.get("system") and not qseg.info.get("repeat_copy")
+                if not found:
+                    if real and qseg.uid == target_uid:
+                        keep = qseg
+                        found = True
+                    elif real:
+                        self._drop_segment(qseg, remember_snap=False)
+                    else:
+                        with contextlib.suppress(FileNotFoundError):
+                            os.remove(qseg.ts_path)
+                else:
+                    if real:
+                        after.append(qseg)
+                    else:
+                        with contextlib.suppress(FileNotFoundError):
+                            os.remove(qseg.ts_path)
+            new_segs: list[Segment] = []
+            running = base
+            keep_ok = False
+            if keep is not None:
+                try:
+                    retimed = await self._retime_segment(keep, running)
+                except asyncio.CancelledError:
+                    self._drop_segment(keep, remember_snap=False)
+                    for rest in after:
+                        self._drop_segment(rest, remember_snap=False)
+                    raise
+                except Exception as exc:
+                    log.warning(
+                        "[%s] Playlist-Auswahl: Umsetzen fehlgeschlagen (%s) – Ziel wird verworfen",
+                        self.name, exc,
+                    )
+                    self._drop_segment(keep, remember_snap=False)
+                else:
+                    self._pick_snapshots.pop(keep.uid, None)
+                    new_segs.append(retimed)
+                    running = retimed.next_offset
+                    keep_ok = True
+            if keep_ok:
+                for pos, qseg in enumerate(after):
+                    try:
+                        retimed = await self._retime_segment(qseg, running)
+                    except asyncio.CancelledError:
+                        self._drop_segment(qseg, remember_snap=False)
+                        for rest in after[pos + 1:]:
+                            self._drop_segment(rest, remember_snap=False)
+                        for done in new_segs:
+                            self._drop_segment(done, remember_snap=False)
+                        raise
+                    except Exception as exc:
+                        log.warning(
+                            "[%s] Playlist-Auswahl: Folgevideo konnte nicht umgesetzt werden (%s)",
+                            self.name, exc,
+                        )
+                        self._drop_segment(qseg, remember_snap=False)
+                    else:
+                        new_segs.append(retimed)
+                        running = retimed.next_offset
+            else:
+                for qseg in after:
+                    self._drop_segment(qseg, remember_snap=False)
+            self._restore_snapshots(self._drop_snaps)
+            self._drop_snaps = []
+            self.pending_infos.clear()
+            for sseg in new_segs:
+                self.queue.put_nowait(sseg)
+                self.pending_infos.append(dict(sseg.info))
+            self.next_offset = new_segs[-1].next_offset if new_segs else base
+            self._switch_mode = None
+            self._switch_target = None
+            self._jump_uid = None
+            self._jump_site_id = None
+            self._jump_site_count = None
+            self._switch_pending = False
+            self.skip_event.clear()
+            self._switch_ack.clear()
+            self._switching = False
+            self._switch_req_event.clear()
+            if self.manager is not None:
+                self.manager.preloader.kick()
+            title = str(new_segs[0].info.get("title") or "") if new_segs else ""
+            log.info(
+                "[%s] Playlist-Auswahl ohne Stream-Neustart%s",
+                self.name, f": {title[:70]}" if title else "",
+            )
+            return
         keep: Segment | None = None
         # Für Video- und Seitenwechsel gilt: das älteste wartende echte Video ist das
         # fertig vorbereitete Ziel und wird direkt auf die neue Zeitachse gesetzt.
@@ -1205,7 +1389,6 @@ class StreamWorker:
         for qseg in queued:
             self._drop_segment(qseg)
         self.pending_infos.clear()
-        base = self._last_end_offset
         new_seg: Segment | None = None
         if keep is not None:
             try:
@@ -1364,6 +1547,18 @@ class StreamWorker:
             except Exception as exc:
                 log.warning("[%s] Auswahl fehlgeschlagen: %s", self.name, exc)
                 item = None
+            if (item is not None and self.kind == "mix" and self._switch_pending
+                    and self._switch_mode == "jump" and self._jump_uid
+                    and item.uid != self._jump_uid):
+                # Während eines Playlist-Sprungs darf nur das Ziel gepickt werden.
+                if not self.manager.preloader.give_back(item):
+                    self.scheduler.unpick(item.uid)
+                if self._jump_site_id:
+                    self.mix_site_id = self._jump_site_id
+                    self.mix_videos_on_site = int(self._jump_site_count or 0)
+                else:
+                    self.mix_site_id, self.mix_videos_on_site = prev_site, prev_count
+                continue
             if item is not None:
                 self._preparing_uid = item.uid
             if item is not None and self.kind == "mix":
@@ -1421,6 +1616,10 @@ class StreamWorker:
                             and item.site_id != self._switch_target):
                         req_only = True
                         break
+                    if (self._switch_pending and self._switch_mode == "jump"
+                            and self._jump_uid and item.uid != self._jump_uid):
+                        req_only = True
+                        break
                     req_task = asyncio.create_task(self._switch_req_event.wait())
             except asyncio.CancelledError:
                 self._prepare_cancel.set()
@@ -1445,7 +1644,11 @@ class StreamWorker:
                     if prepare_task.cancelled():
                         entry = self.manager.preloader.entries.get(item.uid)
                         kept = entry is not None and not entry.claimed and entry.state in ("preparing", "ready")
-                        if kept:
+                        if self._switch_mode == "jump" and item.uid != self._jump_uid:
+                            # Altes Vorbereitungsvideo vor dem Playlist-Ziel verwerfen.
+                            self.manager.preloader.discard_uid(item.uid)
+                            self.scheduler.release(item.uid)
+                        elif kept:
                             self.manager.preloader.give_back(item)
                         else:
                             self.scheduler.unpick(item.uid)
@@ -1538,7 +1741,9 @@ class StreamWorker:
                 continue
             if self._switch_pending and self.kind == "mix":
                 matches = False
-                if self._switch_mode == "video":
+                if self._switch_mode == "jump":
+                    matches = bool(self._jump_uid and seg.uid == self._jump_uid)
+                elif self._switch_mode == "video":
                     matches = not seg.info.get("system") and not seg.info.get("repeat_copy")
                 elif self._switch_mode == "site":
                     if seg.info.get("site_id") == self._switch_target:
@@ -1593,13 +1798,13 @@ class StreamWorker:
             self.held.discard(seg.uid)
             self.scheduler.release(seg.uid)
 
-    def _drop_segment(self, seg: Segment) -> None:
+    def _drop_segment(self, seg: Segment, remember_snap: bool = True) -> None:
         """Nicht gesendetes Segment verwerfen und das Video wieder in die Rotation aufnehmen."""
         self._discard_segment(seg)
         if seg.uid and not seg.info.get("system"):
             self.scheduler.unpick(seg.uid)
             snap = self._pick_snapshots.pop(seg.uid, None)
-            if snap is not None:
+            if snap is not None and remember_snap:
                 self._drop_snaps.append(snap)
 
     async def _filler_loop(self) -> None:
@@ -1821,6 +2026,7 @@ class StreamWorker:
         try:
             offset = self.next_offset
             info: dict[str, Any] = {
+                "uid": item.uid,
                 "title": item.title, "site_id": item.site_id, "site_name": item.site_name,
                 "url": item.url, "duration": round(float(dur), 2),
                 "width": vstream.get("width"), "height": vstream.get("height"),
@@ -2581,6 +2787,7 @@ class StreamWorker:
             self.next_offset = end
             duration = ts_dur or src_duration
             info: dict[str, Any] = {
+                "uid": item.uid,
                 "title": item.title,
                 "site_id": item.site_id,
                 "site_name": item.site_name,
@@ -3277,14 +3484,14 @@ class PreloadManager:
         self._wake(entry.site_id)
 
     # ------------------------------------------------------------------ Status
-    def upcoming_status(self, limit: int | None = None) -> list[dict[str, Any]]:
-        """Vorgeladene/werdende Pool-Videos in Reihenfolge der Mix-Rotation."""
+    def upcoming_entries(self, limit: int | None = None) -> list[PreloadEntry]:
+        """Vorgeladene/werdende Pool-Einträge in Reihenfolge der Mix-Rotation."""
         slots = self._pool_limit() if limit is None else max(0, min(20, int(limit)))
         if slots <= 0:
             return []
         plan = self._rotation_plan(slots)
         queues_left = {sid: deque(q) for sid, q in self.queues.items()}
-        out: list[dict[str, Any]] = []
+        out: list[PreloadEntry] = []
         for site in plan:
             sid = site["id"]
             q = queues_left.get(sid)
@@ -3297,11 +3504,19 @@ class PreloadManager:
                     continue
                 entry = cand
                 break
-            if entry is None:
-                continue
+            if entry is not None:
+                out.append(entry)
+        return out
+
+    def upcoming_status(self, limit: int | None = None) -> list[dict[str, Any]]:
+        """Vorgeladene/werdende Pool-Videos in Reihenfolge der Mix-Rotation."""
+        out: list[dict[str, Any]] = []
+        for entry in self.upcoming_entries(limit):
+            site = self.store.get_site(entry.site_id) or {}
             out.append({
+                "uid": entry.item.uid,
                 "title": entry.item.title,
-                "site_id": sid,
+                "site_id": entry.site_id,
                 "site_name": site.get("name", entry.item.site_name),
                 "duration": entry.item.duration,
                 "state": entry.state,
@@ -3310,6 +3525,17 @@ class PreloadManager:
                 "detail": entry.detail,
             })
         return out
+
+    def discard_uid(self, uid: str) -> bool:
+        """Nicht beanspruchten Vorrats-Eintrag verwerfen (z. B. beim Überspringen in der Playlist)."""
+        entry = self.entries.get(uid)
+        if entry is None or entry.claimed or entry.in_use:
+            return False
+        entry.stop_event.set()
+        if entry.task is not None and not entry.task.done() and entry.task is not asyncio.current_task():
+            entry.task.cancel()
+        self._cleanup_entry(entry, remove_from_dict=True, release=True)
+        return True
 
     @staticmethod
     def _entry_phase(entry: "PreloadEntry") -> str:
@@ -3959,6 +4185,101 @@ class WorkerManager:
                 return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
             worker.request_next_video()
             return {"ok": True, "seamless": True}
+
+    async def play_upcoming(self, uid: str) -> dict[str, Any]:
+        """Ein fertig bearbeitetes Video aus der Playlist als Nächstes abspielen.
+
+        Das aktuelle Video läuft weiter, bis das gewählte Ziel bereit ist; danach wird
+        nahtlos umgeschaltet und ab dem gewählten Video die Playlist nach unten
+        weitergespielt. Davor liegende Einträge werden übersprungen.
+        """
+        uid = str(uid or "")
+        async with self._lock:
+            worker = self.workers.get(MIX_STREAM)
+            if worker is None or not worker.is_running():
+                return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
+            if not uid:
+                return {"ok": False, "detail": "Kein Video ausgewählt."}
+            preload = self.preloader
+            pending_segs = [
+                seg for seg in worker._queued_segments()
+                if not seg.info.get("system") and not seg.info.get("repeat_copy")
+            ]
+            prep_uid = worker._preparing_uid
+            prep_entry = preload.entries.get(prep_uid) if prep_uid else None
+            entries = preload.upcoming_entries()
+            seq: list[tuple[str, str, Any, str]] = []
+            for seg in pending_segs:
+                seq.append(("queued", seg.uid, seg, str(seg.info.get("site_id") or "")))
+            if prep_uid:
+                sid = prep_entry.site_id if prep_entry is not None else str(
+                    (worker.state.get("prefetch") or {}).get("site_id") or ""
+                )
+                seq.append(("preparing", prep_uid, prep_entry, sid))
+            for ent in entries:
+                seq.append(("preload", ent.item.uid, ent, ent.site_id))
+            idx = next((i for i, item in enumerate(seq) if item[1] == uid), None)
+            if idx is None:
+                return {"ok": False, "detail": "Video ist nicht mehr in der Playlist."}
+            kind, _, target, _ = seq[idx]
+            if kind == "queued":
+                seg = target
+                if seg is None or not worker.request_play_queued(uid):
+                    return {"ok": False, "detail": "Wechsel gerade nicht möglich."}
+                return {
+                    "ok": True, "uid": uid, "title": seg.info.get("title", ""),
+                    "site_name": seg.info.get("site_name", ""), "immediate": True,
+                }
+            if target is None or target.state != "ready":
+                return {"ok": False, "detail": "Video ist noch nicht fertig bearbeitet."}
+            target_site = target.site_id
+            site_obj = self.store.get_site(target_site)
+            if site_obj is None or not site_obj.get("enabled", True):
+                return {"ok": False, "detail": "Seite nicht verfügbar."}
+            limit = max(1, int(site_obj.get("count_before_switch") or 3))
+            # Einträge vor dem Ziel freigeben/überspringen (nur nicht beanspruchte).
+            for kind2, u2, obj2, _sid2 in seq[:idx]:
+                if kind2 == "preload" and obj2 is not None:
+                    preload.discard_uid(u2)
+            # Rotationsposition für das Ziel und die Folge-Einträge bestimmen.
+            k_same = 0
+            seen_other = False
+            for _kind2, _u2, _obj2, sid2 in seq[idx:]:
+                if sid2 == target_site:
+                    k_same += 1
+                else:
+                    seen_other = True
+                    break
+            count_before = max(0, limit - k_same) if seen_other else 0
+            count_before = min(count_before, limit - 1)
+            if kind == "preparing":
+                # Ziel wird bereits vorbereitet: Rotationszustand beibehalten;
+                # wartende Segmente davor wurden beim Sprung verworfen.
+                worker._jump_site_id = None
+                worker._jump_site_count = None
+            else:
+                # Einträge derselben Seite vor dem Ziel aus der Warteschlange entfernen,
+                # damit das Ziel als nächstes gepickt wird.
+                q = preload.queues.get(target_site)
+                if q is not None:
+                    for ent in list(q):
+                        if ent is target:
+                            break
+                        if not ent.in_use and not ent.claimed:
+                            preload.discard_uid(ent.item.uid)
+                worker._jump_site_id = target_site
+                worker._jump_site_count = count_before
+                worker.mix_site_id = target_site
+                worker.mix_videos_on_site = count_before
+            if not worker.request_play_preloaded(uid):
+                return {"ok": False, "detail": "Wechsel gerade nicht möglich."}
+            self.kick()
+            site_name = str(site_obj.get("name") or target.item.site_name)
+            log.info("[mix] Playlist-Auswahl: %s – %s", site_name, target.item.title[:70])
+            return {
+                "ok": True, "uid": uid, "title": target.item.title,
+                "site_name": site_name, "immediate": False,
+            }
 
     async def switch_to_site(self, site_id: str) -> dict[str, Any]:
         """Mix-Kanal sanft auf eine bestimmte aktivierte Seite umschalten (Stream bleibt verbunden)."""
