@@ -2656,6 +2656,7 @@ class PreloadEntry:
     resolved: ResolvedStream | None = None
     unlimited: bool = False           # dynamisch: gerade das nächste Video → Download ohne Limit
     claimed: bool = False             # von einem Worker übernommen (Datei nicht abbrechen)
+    in_use: bool = False              # von einem Worker ausgewählt/abgeholt (nicht abbrechen)
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
     done_event: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
@@ -2819,13 +2820,13 @@ class PreloadManager:
             if sid not in enabled_ids:
                 self.reset_site(sid)
         for entry in list(self.entries.values()):
-            if entry.site_id not in enabled_ids and not entry.claimed:
+            if entry.site_id not in enabled_ids and not entry.claimed and not entry.in_use:
                 self._abort_entry(entry, release=True)
         if limit <= 0:
             for sid in list(self.queues):
                 self.reset_site(sid)
             for entry in list(self.entries.values()):
-                if not entry.claimed:
+                if not entry.claimed and not entry.in_use:
                     self._abort_entry(entry, release=True)
             return
         plan = self._rotation_plan(limit)
@@ -2838,7 +2839,7 @@ class PreloadManager:
             if q is None:
                 continue
             want = required.get(sid, 0)
-            active = [e for e in q if e.state in ("preparing", "ready") and not e.claimed]
+            active = [e for e in q if e.state in ("preparing", "ready") and not e.claimed and not e.in_use]
             overflow = len(active) - want
             if overflow > 0:
                 for entry in reversed(list(active)):
@@ -2853,7 +2854,7 @@ class PreloadManager:
         preparing_sites: set[str] = set()
         for sid, q in self.queues.items():
             for entry in q:
-                if entry.claimed or entry.state not in ("preparing", "ready"):
+                if entry.claimed or entry.in_use or entry.state not in ("preparing", "ready"):
                     continue
                 have[sid] = have.get(sid, 0) + 1
                 if entry.state == "preparing":
@@ -3142,7 +3143,7 @@ class PreloadManager:
     def reset_site(self, site_id: str) -> None:
         entries = [e for e in self.entries.values() if e.site_id == site_id]
         for entry in entries:
-            if entry.claimed:
+            if entry.claimed or entry.in_use:
                 continue  # Worker räumt die Datei nach dem Remux selbst auf
             self._abort_entry(entry, release=True)
         self.queues[site_id] = deque()
@@ -3153,7 +3154,7 @@ class PreloadManager:
         for site in self.store.sites:
             self.reset_site(site["id"])
         for entry in list(self.entries.values()):
-            if not entry.claimed and entry.site_id not in {s["id"] for s in self.store.sites}:
+            if not entry.claimed and not entry.in_use and entry.site_id not in {s["id"] for s in self.store.sites}:
                 self._abort_entry(entry, release=True)
         self._exhausted_sites.clear()
         self.kick()
@@ -3174,6 +3175,7 @@ class PreloadManager:
         chosen = next((e for e in q if e.state == "ready"), q[0])
         with contextlib.suppress(ValueError):
             q.remove(chosen)
+        chosen.in_use = True
         self._wake(site_id)
         return chosen.item
 
@@ -3181,6 +3183,9 @@ class PreloadManager:
         entry = self.entries.get(item.uid)
         if entry is None:
             return None
+        # Vom Worker ausgewählt: Reset/Planer abbrechen diesen Eintrag nicht mehr,
+        # sonst würde eine Einstellungsänderung das gerade startende Video verwerfen.
+        entry.in_use = True
         while not entry.done_event.is_set():
             if progress_cb is not None:
                 with contextlib.suppress(Exception):
@@ -3196,6 +3201,7 @@ class PreloadManager:
         entry = self.entries.get(item.uid)
         if entry is None or entry.claimed or entry.state not in ("preparing", "ready"):
             return False
+        entry.in_use = False
         q = self.queues.setdefault(entry.site_id, deque())
         if entry not in q:
             q.appendleft(entry)
@@ -3207,6 +3213,7 @@ class PreloadManager:
         if entry is None:
             return
         entry.stop_event.set()
+        entry.in_use = False
         entry.state = "consumed"
         self.entries.pop(item.uid, None)
         self._cleanup_entry(entry, remove_from_dict=False, release=False)
@@ -3387,9 +3394,11 @@ class WorkerManager:
         return {
             "source": "publisher",
             "runOnDemand": ONDEMAND_CMD,
-            # Wichtig: Nach Ende des Helfer-Prozesses (z. B. On-Demand-Stopp/Nachlauf)
-            # muss MediaMTX ihn beim nächsten RTSP-Zugriff wieder starten können.
-            "runOnDemandRestart": True,
+            # Kein automatischer Neustart durch MediaMTX: Nach einem On-Demand-Stopp
+            # wird die Pfadkonfiguration zurückgesetzt, damit der nächste RTSP-Zugriff
+            # den Helfer frisch startet (runOnDemandRestart: True würde sonst den
+            # Helfer nach jedem Stopp selbstständig neu starten).
+            "runOnDemandRestart": False,
             "runOnDemandStartTimeout": "30s",
             "runOnDemandCloseAfter": f"{int(close_after)}s",
             "overridePublisher": True,
@@ -3735,6 +3744,23 @@ class WorkerManager:
             await asyncio.sleep(0.25)
         return False
 
+    async def _reset_ondemand_path(self, path: str) -> None:
+        """Pfadkonfiguration zurücksetzen, damit MediaMTX den On-Demand-Helfer beim
+        nächsten RTSP-Zugriff wieder startet (verhindert den closeAfter-Block)."""
+        try:
+            if path == MIX_STREAM:
+                if not self.store.settings.get("mix_on_demand", True):
+                    return
+                cfg = self._mix_path_cfg()
+            else:
+                site = self.store.get_site_by_path(path)
+                if not site or not site.get("enabled", True):
+                    return
+                cfg = self._ondemand_cfg()
+            await self.mtx.add_or_patch_path(path, cfg)
+        except Exception as exc:
+            log.debug("On-Demand-Pfad %s zurücksetzen fehlgeschlagen: %s", path, exc)
+
     async def stop_on_demand(self, path: str) -> bool:
         if path == MIX_STREAM:
             if not self.store.settings.get("mix_on_demand", True):
@@ -3743,13 +3769,16 @@ class WorkerManager:
             return False
         async with self._lock:
             worker = self.workers.get(path)
-            if worker is None:
-                return False
-            await self._stop_locked(worker)
-        if path == MIX_STREAM:
+            stopped = worker is not None
+            if worker is not None:
+                await self._stop_locked(worker)
+            # Nach dem Stopp Pfad frisch konfigurieren: hebt MediaMTX' runOnDemand-Schließzustand
+            # auf, sodass ein neuer RTSP-Zugriff den Helfer sofort wieder startet.
+            await self._reset_ondemand_path(path)
+        if stopped and path == MIX_STREAM:
             self._next_start.pop(MIX_STREAM, None)
             self.preloader.kick()
-        return True
+        return stopped
 
     async def restart_stream(self, name: str) -> bool:
         """Aktuellen Stream neu starten (Mix oder Seitenkanal)."""
