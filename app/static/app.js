@@ -42,6 +42,8 @@
       sites_expand: 'Ausklappen',
       logs_collapse: 'Einklappen',
       logs_expand: 'Ausklappen',
+      settings_collapse: 'Einklappen',
+      settings_expand: 'Ausklappen',
       sites_loading: 'Lade Seiten …',
       settings_eyebrow: 'Einstellungen',
       settings_title: 'Wiedergabe & Playlist',
@@ -315,6 +317,8 @@
       sites_expand: 'Expand',
       logs_collapse: 'Collapse',
       logs_expand: 'Expand',
+      settings_collapse: 'Collapse',
+      settings_expand: 'Expand',
       sites_loading: 'Loading sites …',
       settings_eyebrow: 'Settings',
       settings_title: 'Playback & playlist',
@@ -660,6 +664,7 @@
     seekBusy: false,
     sitesCollapsed: false,
     logsCollapsed: false,
+    settingsCollapsed: false,
     offline: false,
   };
 
@@ -808,6 +813,22 @@
     btn.setAttribute('aria-label', label);
     if (persist) {
       try { localStorage.setItem('tube2rtsp_logs_collapsed', collapsed ? '1' : '0'); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function updateSettingsToggle(persist = false) {
+    const form = $('#settings-form');
+    const btn = $('#btn-toggle-settings');
+    if (!form || !btn) return;
+    const collapsed = !!S.settingsCollapsed;
+    form.classList.toggle('hidden', collapsed);
+    btn.classList.toggle('collapsed', collapsed);
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    const label = collapsed ? t('settings_expand') : t('settings_collapse');
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    if (persist) {
+      try { localStorage.setItem('tube2rtsp_settings_collapsed', collapsed ? '1' : '0'); } catch (e) { /* ignore */ }
     }
   }
 
@@ -2046,6 +2067,10 @@
       updateLogsToggle(true);
       if (!S.logsCollapsed) loadLogs(true);
     });
+    $('#btn-toggle-settings').addEventListener('click', () => {
+      S.settingsCollapsed = !S.settingsCollapsed;
+      updateSettingsToggle(true);
+    });
     $('#btn-add-site').addEventListener('click', openAddModal);
     $('#sites-list').addEventListener('click', onSitesClick);
     $('#sites-list').addEventListener('change', onSitesChange);
@@ -2230,6 +2255,7 @@
     applyStaticI18n();
     updateSitesToggle(false);
     updateLogsToggle(false);
+    updateSettingsToggle(false);
     if (S.presets) {
       S.settingsPopulated = false;
       populateSettings();
@@ -2251,14 +2277,17 @@
     try {
       S.sitesCollapsed = localStorage.getItem('tube2rtsp_sites_collapsed') === '1';
       S.logsCollapsed = localStorage.getItem('tube2rtsp_logs_collapsed') === '1';
+      S.settingsCollapsed = localStorage.getItem('tube2rtsp_settings_collapsed') === '1';
     } catch (e) {
       S.sitesCollapsed = false;
       S.logsCollapsed = false;
+      S.settingsCollapsed = false;
     }
     wire();
     applyStaticI18n();
     updateSitesToggle(false);
     updateLogsToggle(false);
+    updateSettingsToggle(false);
     try {
       S.presets = await api('/api/presets');
     } catch (e) {

@@ -155,7 +155,12 @@
       <div class="card-head">
         <div>
           <div class="eyebrow" data-i18n="settings_eyebrow">Einstellungen</div>
-          <h2 data-i18n="settings_title">Wiedergabe &amp; Playlist</h2>
+          <div class="section-title-row">
+            <button id="btn-toggle-settings" class="btn-toggle-chevron" type="button" aria-expanded="true" aria-controls="settings-form" title="Einklappen">
+              <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <h2 data-i18n="settings_title">Wiedergabe &amp; Playlist</h2>
+          </div>
         </div>
       </div>
       <form id="settings-form" class="form-grid settings-grid" autocomplete="off">
@@ -269,6 +274,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=54"></script>
+  <script src="/static/app.js?v=55"></script>
 </body>
 </html>
