@@ -4232,7 +4232,8 @@ class WorkerManager:
         self._mix_idle_task: asyncio.Task | None = None
         self._mix_idle_since: float | None = None
         self._mix_user_stopped = False
-        self._mix_locked_site_id: str | None = None
+        _locked = str(store.settings.get("mix_locked_site_id") or "").strip()
+        self._mix_locked_site_id: str | None = _locked or None
         self._mix_random_start: str | None = None
         self._rotation_order: list[str] = []
         self._rotation_order_key: tuple[str, ...] = ()
@@ -4307,13 +4308,22 @@ class WorkerManager:
         idx = base.index(current_id)
         return base[idx:] + base[:idx]
 
+    def _persist_mix_lock(self, site_id: str | None) -> None:
+        self._mix_locked_site_id = site_id or None
+        want = site_id or ""
+        try:
+            if str(self.store.settings.get("mix_locked_site_id") or "") != want:
+                self.store.update_settings({"mix_locked_site_id": want})
+        except Exception:
+            log.exception("Seiten-Lock konnte nicht gespeichert werden")
+
     def mix_locked_site_id(self) -> str | None:
         sid = self._mix_locked_site_id
         if not sid:
             return None
         site = self.store.get_site(sid)
         if not site or not site.get("enabled", True):
-            self._mix_locked_site_id = None
+            self._persist_mix_lock(None)
             return None
         return sid
 
@@ -4521,7 +4531,7 @@ class WorkerManager:
 
     async def on_site_updated(self, site: dict[str, Any], old_slug: str | None, restart_worker: bool = False) -> None:
         if self._mix_locked_site_id == site.get("id") and not site.get("enabled", True):
-            self._mix_locked_site_id = None
+            self._persist_mix_lock(None)
         new_path = site_path(site)
         old_path = f"{SITE_PATH_PREFIX}{old_slug}" if old_slug else new_path
         async with self._lock:
@@ -4545,7 +4555,7 @@ class WorkerManager:
 
     async def on_site_deleted(self, site: dict[str, Any]) -> None:
         if self._mix_locked_site_id == site.get("id"):
-            self._mix_locked_site_id = None
+            self._persist_mix_lock(None)
         path = site_path(site)
         async with self._lock:
             await self._stop_locked(self.workers.get(path))
@@ -4893,7 +4903,7 @@ class WorkerManager:
                 site = self.store.get_site(site_id)
                 if not site or not site.get("enabled", True):
                     return {"ok": False, "detail": "Seite nicht gefunden oder deaktiviert."}
-                self._mix_locked_site_id = site_id
+                self._persist_mix_lock(site_id)
                 worker = self.workers.get(MIX_STREAM)
                 if worker is not None and worker.is_running():
                     cur = worker.state.get("current") or {}
@@ -4912,7 +4922,7 @@ class WorkerManager:
                     "ok": True, "locked_site_id": site_id,
                     "locked_site_name": site.get("name", site_id),
                 }
-            self._mix_locked_site_id = None
+            self._persist_mix_lock(None)
             worker = self.workers.get(MIX_STREAM)
             if worker is not None and worker.is_running():
                 worker.apply_site_lock(None)
