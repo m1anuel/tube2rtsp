@@ -3269,6 +3269,8 @@ class WorkerManager:
         self._slate: tuple[Path, float, float] | None = None
         self._slate_lock = asyncio.Lock()
         self._last_config_paths: set[str] = set()
+        self._mix_idle_task: asyncio.Task | None = None
+        self._mix_idle_since: float | None = None
 
     # ------------------------------------------------------------------ Start/Stop
     async def startup(self) -> None:
@@ -3279,6 +3281,11 @@ class WorkerManager:
         self._supervisor = asyncio.create_task(self._supervise(), name="worker-supervisor")
 
     async def shutdown(self) -> None:
+        if self._mix_idle_task is not None and not self._mix_idle_task.done():
+            self._mix_idle_task.cancel()
+            with contextlib.suppress(BaseException):
+                await self._mix_idle_task
+            self._mix_idle_task = None
         if self._list_refresh_task is not None:
             self._list_refresh_task.cancel()
             with contextlib.suppress(BaseException):
@@ -3463,11 +3470,71 @@ class WorkerManager:
         worker = StreamWorker(self, name, kind, site_id, on_demand=on_demand, start_site_id=start_site_id)
         self.workers[name] = worker
         worker.start()
+        if name == MIX_STREAM:
+            self._mix_idle_since = time.monotonic()
+            if (self.store.settings.get("mix_on_demand", True)
+                    and (self._mix_idle_task is None or self._mix_idle_task.done())):
+                self._mix_idle_task = asyncio.create_task(
+                    self._mix_idle_watch(), name="mix-idle-watch",
+                )
         return worker
+
+    async def _mix_idle_watch(self) -> None:
+        """Stoppt den Mix im On-Demand-Modus nach dem konfigurierten Nachlauf ohne Zuschauer.
+
+        Nötig, weil HLS-Zugriffe (Player) den MediaMTX-runOnDemand-Helfer nicht immer starten;
+        RTSP-Zugriffe werden zusätzlich vom MediaMTX-Helfer überwacht.
+        """
+        try:
+            while True:
+                await asyncio.sleep(2.0)
+                if not self.store.settings.get("mix_enabled", True):
+                    return
+                if not self.store.settings.get("mix_on_demand", True):
+                    return
+                worker = self.workers.get(MIX_STREAM)
+                if worker is None or not worker.is_running():
+                    return
+                info = await self.mtx.path_info(MIX_STREAM)
+                readers = (info or {}).get("readers")
+                if isinstance(readers, list):
+                    count = len(readers)
+                elif isinstance(readers, int):
+                    count = readers
+                else:
+                    count = int((info or {}).get("readerCount", 0) or 0)
+                now = time.monotonic()
+                if count > 0:
+                    if self._mix_idle_since is not None:
+                        log.info("[mix] On-Demand: Zuschauer verbunden – Nachlauf zurückgesetzt")
+                    self._mix_idle_since = None
+                    continue
+                if self._mix_idle_since is None:
+                    self._mix_idle_since = now
+                minutes = max(5, min(1440, int(self.store.settings.get("mix_ondemand_minutes", 5) or 5)))
+                grace = minutes * 60.0
+                if now - self._mix_idle_since >= grace:
+                    log.info(
+                        "[mix] On-Demand: %d Minuten ohne Zuschauer – stoppe Mix-Kanal",
+                        minutes,
+                    )
+                    await self.stop_on_demand(MIX_STREAM)
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Mix-On-Demand-Überwachung fehlgeschlagen")
 
     async def _stop_locked(self, worker: StreamWorker | None) -> None:
         if worker is None:
             return
+        if (worker.name == MIX_STREAM and self._mix_idle_task is not None
+                and not self._mix_idle_task.done()
+                and self._mix_idle_task is not asyncio.current_task()):
+            self._mix_idle_task.cancel()
+            with contextlib.suppress(BaseException):
+                await self._mix_idle_task
+            self._mix_idle_task = None
         self.workers.pop(worker.name, None)
         await worker.stop()
 
