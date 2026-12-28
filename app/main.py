@@ -74,7 +74,7 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.44.1"
+APP_VERSION = "1.45.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -232,6 +232,7 @@ def normalize_site_payload(draft: dict[str, Any], existing: dict[str, Any] | Non
     slug = slug_in or slugify(name)
     count = clamp_int(draft.get("count_before_switch", 3), 1, 999, 3)
     enabled = bool(draft.get("enabled", True))
+    duration_filter = bool(draft.get("duration_filter", True))
     temp = {
         "id": (existing or {}).get("id") or "draft",
         "name": name,
@@ -240,6 +241,7 @@ def normalize_site_payload(draft: dict[str, Any], existing: dict[str, Any] | Non
         "base_url": base_url,
         "sort": str(draft.get("sort") or "").strip(),
         "count_before_switch": count,
+        "duration_filter": duration_filter,
         "enabled": enabled,
         "config": config,
     }
@@ -262,6 +264,7 @@ def normalize_site_payload(draft: dict[str, Any], existing: dict[str, Any] | Non
         "base_url": base_url,
         "sort": sort,
         "count_before_switch": count,
+        "duration_filter": duration_filter,
         "config": config,
     }
 
@@ -282,6 +285,7 @@ def _site_public_basic(site: dict[str, Any]) -> dict[str, Any]:
         "base_url": site["base_url"],
         "sort": site["sort"],
         "count_before_switch": site["count_before_switch"],
+        "duration_filter": bool(site.get("duration_filter", True)),
         "order": site["order"],
         "config": site["config"],
         "path": site_path(site),
@@ -629,14 +633,15 @@ async def api_site_update(site_id: str, body: dict[str, Any] = Body(...)) -> dic
     old_enabled = bool(existing["enabled"])
     changed_adapter = any(norm.get(k) != existing.get(k) for k in ("adapter", "config", "base_url"))
     sort_changed = norm["sort"] != old_sort
+    duration_filter_changed = bool(norm.get("duration_filter", True)) != bool(existing.get("duration_filter", True))
     site = store.update_site(site_id, norm)
-    if changed_adapter or sort_changed:
+    if changed_adapter or sort_changed or duration_filter_changed:
         await scheduler.reset_site(site_id)
     # Adapter-/Sortierungswechsel werden im Hintergrund übernommen: laufender Kanal bleibt
     # verbunden, die nächsten Videos nutzen die neuen Einstellungen. Nur ein Slug-Wechsel
     # ändert den MediaMTX-Pfad und erfordert einen Neustart des alten Pfads.
     restart_worker = old_slug != site["slug"]
-    if changed_adapter or sort_changed or old_enabled != bool(site.get("enabled", True)):
+    if changed_adapter or sort_changed or duration_filter_changed or old_enabled != bool(site.get("enabled", True)):
         # Vorrat dieser Seite verwerfen und neu aufbauen (alte vorab geladene Videos passen nicht mehr)
         manager.preloader.reset_site(site_id)
     await manager.on_site_updated(site, old_slug=old_slug, restart_worker=restart_worker)

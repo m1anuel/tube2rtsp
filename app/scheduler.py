@@ -212,7 +212,15 @@ class PlaylistManager:
         except Exception:
             return 0.0
 
+    def duration_filter_enabled(self, site_id: str) -> bool:
+        site = self.store.get_site(site_id)
+        if site is None:
+            return True
+        return bool(site.get("duration_filter", True))
+
     def _too_short(self, rt: SiteRuntime, item: VideoItem) -> bool:
+        if not self.duration_filter_enabled(item.site_id):
+            return False
         if item.id in rt.filtered:
             return True
         minimum = self.min_video_seconds()
@@ -222,6 +230,8 @@ class PlaylistManager:
         return dur is not None and dur < minimum - 0.5
 
     def _too_long(self, rt: SiteRuntime, item: VideoItem) -> bool:
+        if not self.duration_filter_enabled(item.site_id):
+            return False
         if item.id in rt.filtered:
             return True
         maximum = self.max_video_seconds()
