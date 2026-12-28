@@ -40,6 +40,8 @@
       set_min_help: 'Videos, die kürzer sind, werden bei der Auswahl übersprungen (0 = keine Mindestdauer).',
       set_max_label: 'Maximaldauer der Videos (Minuten)',
       set_max_help: 'Videos, die länger sind, werden bei der Auswahl übersprungen (0 = keine Maximaldauer).',
+      set_videos_before_switch_label: 'Videos vor Seitenwechsel',
+      set_videos_before_switch_help: 'Gilt global für alle Seiten: So viele Videos laufen pro Seite im Mix, bevor zur nächsten Seite gewechselt wird (1–999).',
       set_audio_sync_label: 'Tonversatz (Sekunden)',
       set_audio_sync_help: 'Verschiebt den Ton relativ zum Bild: positiv = Ton später, negativ = Ton früher (Bereich −10 bis +10; 0 = synchron).',
       set_preload_label: 'Videos vorladen (gesamt)',
@@ -292,6 +294,8 @@
       set_min_help: 'Videos shorter than this are skipped during selection (0 = no minimum).',
       set_max_label: 'Maximum video duration (minutes)',
       set_max_help: 'Videos longer than this are skipped during selection (0 = no maximum).',
+      set_videos_before_switch_label: 'Videos before site switch',
+      set_videos_before_switch_help: 'Global for all sites: how many videos play per site in the mix before switching to the next site (1–999).',
       set_audio_sync_label: 'Audio offset (seconds)',
       set_audio_sync_help: 'Shifts audio relative to video: positive = audio later, negative = audio earlier (range −10 to +10; 0 = in sync).',
       set_preload_label: 'Videos to preload (total)',
@@ -1157,9 +1161,6 @@
         <label>${esc(t('card_sort_label'))}
           <select data-change="sort">${sortOpts}</select>
         </label>
-        <label title="${esc(t('card_count_title'))}">${esc(t('card_count_label'))}
-          <input type="number" data-change="count" min="1" max="999" step="1" value="${esc(String(s.count_before_switch ?? 3))}">
-        </label>
       </div>
       <div class="site-stream">
         <div class="url-row small">
@@ -1370,12 +1371,6 @@
       await saveSite(id, { enabled: el.checked }, el.checked ? t('toast_site_enabled') : t('toast_site_disabled'));
     } else if (kind === 'sort') {
       await saveSite(id, { sort: el.value }, t('toast_sort_saved'));
-    } else if (kind === 'count') {
-      let n = parseInt(el.value, 10);
-      if (!Number.isFinite(n)) n = 3;
-      n = Math.max(1, Math.min(999, n));
-      el.value = String(n);
-      await saveSite(id, { count_before_switch: n }, t('toast_count_saved'));
     }
   }
 
@@ -1389,6 +1384,7 @@
     $('#set-history').value = settings.history_size ?? 150;
     $('#set-min-duration').value = settings.min_video_minutes ?? 0;
     $('#set-max-duration').value = settings.max_video_minutes ?? 0;
+    $('#set-videos-before-switch').value = settings.videos_before_site_switch ?? 3;
     $('#set-audio-sync').value = settings.audio_sync_seconds ?? 0;
     $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
@@ -1408,6 +1404,7 @@
       history_size: parseInt($('#set-history').value, 10) || 0,
       min_video_minutes: Math.max(0, Math.min(600, parseInt($('#set-min-duration').value, 10) || 0)),
       max_video_minutes: Math.max(0, Math.min(600, parseInt($('#set-max-duration').value, 10) || 0)),
+      videos_before_site_switch: Math.max(1, Math.min(999, parseInt($('#set-videos-before-switch').value, 10) || 3)),
       audio_sync_seconds: Math.max(-10, Math.min(10, Math.round((parseFloat($('#set-audio-sync').value) || 0) * 10) / 10)),
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
@@ -1715,9 +1712,8 @@
         ${mField(t('form_adapter'), `<select data-mfield="adapter">${adapterOptionsHtml(m.adapter)}</select>`)}
         ${mField(t('form_base_url'), `<input data-mfield="base_url" value="${esc(m.base_url || '')}" placeholder="${basePlaceholder}">`, baseHelp)}
       </div>
-      <div class="form-row three">
+      <div class="form-row">
         ${sortField}
-        ${mField(t('form_count'), `<input type="number" data-mfield="count_before_switch" min="1" max="999" value="${esc(String(m.count_before_switch ?? 3))}">`, t('form_count_help'))}
         <div class="field"><span>${esc(t('form_active'))}</span><label class="check" style="padding-top:6px"><input type="checkbox" data-mfield="enabled" ${m.enabled ? 'checked' : ''}> <span>${t('form_active_check')}</span></label></div>
       </div>
       ${adapterFields}
@@ -1794,7 +1790,6 @@
       base_url: String(m.base_url || '').trim(),
       enabled: !!m.enabled,
       sort,
-      count_before_switch: Math.max(1, Math.min(999, parseInt(m.count_before_switch, 10) || 3)),
       config,
     };
   }
@@ -1823,7 +1818,6 @@
       if (f === 'impersonate') { m.config.impersonate = t.checked ? 'chrome' : ''; return; }
       if (f === 'sortIndex') { if (e.type === 'change') m.sortIndex = parseInt(t.value, 10) || 0; return; }
       if (f === 'sort') { if (e.type === 'change') m.sort = t.value; return; }
-      if (f === 'count_before_switch') { m.count_before_switch = t.value; return; }
       if (['item_selector', 'link_selector', 'link_attr', 'title_selector', 'duration_selector', 'ytdlp_format', 'format'].includes(f)) {
         m.config[f] = t.value;
         return;

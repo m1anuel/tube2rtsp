@@ -442,7 +442,7 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 .order { color: var(--faint); font-size: 0.78rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .site-head-actions { display: flex; align-items: center; gap: 5px; flex: none; }
 .site-url { color: var(--muted); font-size: 0.8rem; margin-top: -7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.site-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.site-controls { display: grid; grid-template-columns: 1fr; gap: 10px; }
 .site-controls label { display: flex; flex-direction: column; gap: 4px; font-size: 0.74rem; color: var(--muted); font-weight: 600; }
 .site-controls select, .site-controls input { padding: 6px 8px; font-size: 0.82rem; }
 .site-stream { background: rgba(0, 0, 0, 0.18); border: 1px solid var(--border); border-radius: 12px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }

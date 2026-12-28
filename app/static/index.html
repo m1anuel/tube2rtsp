@@ -164,6 +164,11 @@
           <small data-i18n="set_max_help">Videos, die länger sind, werden bei der Auswahl übersprungen (0 = keine Maximaldauer).</small>
         </label>
         <label class="field">
+          <span data-i18n="set_videos_before_switch_label">Videos vor Seitenwechsel</span>
+          <input id="set-videos-before-switch" name="videos_before_site_switch" type="number" min="1" max="999" step="1">
+          <small data-i18n="set_videos_before_switch_help">Gilt global für alle Seiten: So viele Videos laufen pro Seite im Mix, bevor zur nächsten Seite gewechselt wird (1–999).</small>
+        </label>
+        <label class="field">
           <span data-i18n="set_audio_sync_label">Tonversatz (Sekunden)</span>
           <input id="set-audio-sync" name="audio_sync_seconds" type="number" min="-10" max="10" step="0.1" value="0">
           <small data-i18n="set_audio_sync_help">Verschiebt den Ton relativ zum Bild: positiv = Ton später, negativ = Ton früher (Bereich −10 bis +10; 0 = synchron).</small>
@@ -241,6 +246,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=43"></script>
+  <script src="/static/app.js?v=44"></script>
 </body>
 </html>

@@ -31,6 +31,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "mix_on_demand": True,        # Mix-Kanal nur bei Zugriff starten, ohne Zuschauer stoppen
     "ondemand_minutes": 5,        # gemeinsamer On-Demand-Nachlauf (Mix + Seiten) in Minuten (5er-Schritte)
     "site_rotation_mode": "order",  # Seitenrotation: order (Reihenfolge) | random (Zufall)
+    "videos_before_site_switch": 3,  # global: so viele Videos pro Seite vor dem Seitenwechsel im Mix
     "preload_enabled": True,      # nächste Videos im Hintergrund vorladen/testen
     "preload_count": 2,           # so viele kommende Videos gesamt entlang der Mix-Rotation vorladen
     "download_limit_mbps": 0,     # globales Download-Limit in Mbit/s (0 = unbegrenzt)
@@ -78,6 +79,7 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     except Exception:
         audio_sync = 0.0
     out["audio_sync_seconds"] = round(max(-10.0, min(10.0, audio_sync)), 1)
+    out["videos_before_site_switch"] = clamp_int(raw.get("videos_before_site_switch", 3), 1, 999, 3)
     if "reencode_fallback" in raw:
         out["reencode_fallback"] = bool(raw["reencode_fallback"])
     if "mix_enabled" in raw:
@@ -151,6 +153,13 @@ class ConfigStore:
         self.data["settings"] = _clean_settings(merged)
         self.save()
         return self.settings
+
+    def videos_before_site_switch(self) -> int:
+        """Global: so viele Videos pro Seite laufen im Mix, bevor die Seite gewechselt wird."""
+        try:
+            return max(1, min(999, int(self.settings.get("videos_before_site_switch", 3) or 3)))
+        except Exception:
+            return 3
 
     # ------------------------------------------------------------------ Seiten
     @property

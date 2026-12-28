@@ -888,7 +888,7 @@ class StreamWorker:
             if site_obj is not None:
                 self._update_cycle(
                     by_id, [s["id"] for s in sites_all], site_obj,
-                    max(1, int(site_obj.get("count_before_switch") or 3)),
+                    self.store.videos_before_site_switch(),
                 )
         except Exception:
             pass
@@ -2332,7 +2332,7 @@ class StreamWorker:
                 self.mix_site_id = self.manager.rotation_start_site(order)
                 self.mix_videos_on_site = 0
                 site = by_id[self.mix_site_id]
-            limit = max(1, int(site.get("count_before_switch") or 3))
+            limit = self.store.videos_before_site_switch()
             self._update_cycle(by_id, order, site, limit)
             if self.mix_videos_on_site < limit:
                 item = await self.manager.pick_for_site(site)
@@ -3498,7 +3498,7 @@ class PreloadManager:
                 site_id = plan_order[0]
                 on_site = 0
                 continue
-            limit = max(1, int(site.get("count_before_switch") or 3))
+            limit = self.store.videos_before_site_switch()
             if on_site < limit:
                 take = min(count - len(plan), limit - on_site)
                 plan.extend([site] * take)
@@ -4883,7 +4883,7 @@ class WorkerManager:
             site_obj = self.store.get_site(target_site)
             if site_obj is None or not site_obj.get("enabled", True):
                 return {"ok": False, "detail": "Seite nicht verfügbar."}
-            limit = max(1, int(site_obj.get("count_before_switch") or 3))
+            limit = self.store.videos_before_site_switch()
             # Einträge vor dem Ziel: noch nicht fertige Videos weiter unten einreihen,
             # fertige Einträge (manuelle Auswahl eines späteren Videos) überspringen.
             deferred_same = 0
