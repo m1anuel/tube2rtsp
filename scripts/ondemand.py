@@ -45,7 +45,7 @@ def _get(path: str, timeout: float = 3.0) -> tuple[int, str]:
 
 def main() -> int:
     path = os.environ.get("MTX_PATH", "")
-    if path != "mix" and not path.startswith("site-"):
+    if path != "tube2rtsp" and not path.startswith("site-"):
         print(f"ondemand: unerwarteter Pfad {path!r}", file=sys.stderr)
         return 1
     signal.signal(signal.SIGINT, _handler)

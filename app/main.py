@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.41.0"
+APP_VERSION = "1.42.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -438,12 +438,12 @@ async def hls_proxy(path: str, request: Request) -> Response:
     """MediaMTX-HLS (nur lokal) über den WebUI-Port erreichbar machen."""
     # HLS-Zugriff auf den Mix-Kanal startet ihn im On-Demand-Modus (auch wenn MediaMTX
     # den runOnDemand-Helfer nicht für HLS-Requests auslöst).
-    if path == "mix" or path.startswith("mix/"):
+    if path == MIX_STREAM or path.startswith(MIX_STREAM + "/"):
         manager = getattr(app.state, "manager", None)
         if (manager is not None and manager.store.settings.get("mix_on_demand", True)
                 and manager.store.settings.get("mix_enabled", True)):
             try:
-                await manager.ensure_on_demand("mix")
+                await manager.ensure_on_demand(MIX_STREAM)
             except Exception:
                 pass
     url = f"{HLS_UPSTREAM}/{path}"

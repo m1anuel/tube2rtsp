@@ -905,7 +905,7 @@
     pill.innerHTML = `<span class="dot"></span>${esc(ptext)}${(status === 'playing' && mt.readers) ? ` · ${esc(viewers)}` : ''}`;
 
     const urlEl = $('#mix-url');
-    urlEl.textContent = rtspUrl('mix');
+    urlEl.textContent = rtspUrl((st.rtsp && st.rtsp.mix_path) || 'tube2rtsp');
 
     const rotRandom = ((st.settings && st.settings.site_rotation_mode) || 'order') === 'random';
     const lockedSiteId = mt.locked_site_id || '';

@@ -39,7 +39,7 @@ RTSP_PORT = int(os.environ.get("RTSP_PORT", "8554"))
 RTSP_LOCAL_BASE = f"rtsp://127.0.0.1:{RTSP_PORT}"
 ONDEMAND_CMD = os.environ.get("ONDEMAND_CMD", "python3 /app/scripts/ondemand.py")
 
-MIX_STREAM = "mix"
+MIX_STREAM = "tube2rtsp"
 PRELOAD_DIR = CACHE_DIR / "preload"
 THUMB_DIR = CACHE_DIR / "thumbs"
 PRELOAD_MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024

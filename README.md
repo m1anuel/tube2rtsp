@@ -7,7 +7,7 @@ preloading, and logs.
 
 ## Features
 
-- **Mix channel** at `rtsp://<host>:<rtsp-port>/mix`: plays active sites in order and switches to
+- **Mix channel** at `rtsp://<host>:<rtsp-port>/tube2rtsp`: plays active sites in order and switches to
   the next site after a configurable number of videos. On-demand is enabled by default and
   configurable: the mix starts on RTSP/HLS access and stops after the shared on-demand grace
   period without viewers (minutes, adjustable in 5-minute steps; applies to mix and site channels). It runs continuously live, independent of

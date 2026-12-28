@@ -33,4 +33,4 @@ docker run -d \
   -v "${APPDATA}:/config" \
   "$IMAGE"
 echo "Container updated from ${IMAGE}."
-echo "Web UI: http://<host-ip>:${WEBUI}/   RTSP: rtsp://<host-ip>:${RTSP}/mix"
+echo "Web UI: http://<host-ip>:${WEBUI}/   RTSP: rtsp://<host-ip>:${RTSP}/tube2rtsp"

@@ -140,8 +140,9 @@
   (() => {
     'use strict';
     const params = new URLSearchParams(location.search);
-    const streamName = params.get('stream') || 'mix';
-    const isMix = streamName === 'mix';
+    const rawStream = params.get('stream') || 'tube2rtsp';
+    const streamName = rawStream === 'mix' ? 'tube2rtsp' : rawStream;
+    const isMix = streamName === 'tube2rtsp';
     const isIPhone = /iPhone|iPod/i.test(navigator.userAgent);
     const standalone = navigator.standalone === true
       || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
