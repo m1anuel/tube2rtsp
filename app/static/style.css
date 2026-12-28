@@ -390,6 +390,8 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
   box-shadow: 0 4px 16px rgba(168, 85, 247, 0.25);
 }
 .mode-btn:focus-visible { outline: 2px solid rgba(196, 181, 253, 0.8); outline-offset: 2px; }
+.rotation-mode-toggle { margin-bottom: 11px; }
+.rotation-mode-toggle .mode-btn { min-height: 36px; padding: 6px 8px; font-size: 0.8rem; border-radius: 9px; }
 .field.checks { gap: 9px; }
 .check { display: flex; align-items: flex-start; gap: 8px; font-size: 0.84rem; cursor: pointer; color: var(--text); }
 .check input { margin-top: 2px; }

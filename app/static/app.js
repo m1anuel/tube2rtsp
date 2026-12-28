@@ -98,6 +98,7 @@
       cycle_page: 'Seite {idx}/{total}: {name} · {v}/{limit} Videos',
       cycle_switch_after: ' · Wechsel nach diesem Video',
       cycle_random: ' · Zufall',
+      rotation_mode_saved: 'Seitenrotation: {mode}',
       pending_ready: 'Bereit zum Abspielen',
       pending_phase_loading: 'Lädt …',
       pending_phase_processing: 'Wird bearbeitet …',
@@ -335,6 +336,7 @@
       cycle_page: 'Site {idx}/{total}: {name} · {v}/{limit} videos',
       cycle_switch_after: ' · switch after this video',
       cycle_random: ' · random',
+      rotation_mode_saved: 'Site rotation: {mode}',
       pending_ready: 'Ready to play',
       pending_phase_loading: 'Loading …',
       pending_phase_processing: 'Processing …',
@@ -783,6 +785,12 @@
     const urlEl = $('#mix-url');
     urlEl.textContent = rtspUrl('mix');
 
+    const rotRandom = ((st.settings && st.settings.site_rotation_mode) || 'order') === 'random';
+    document.querySelectorAll('#mix-rotation-mode .mode-btn').forEach((b) => {
+      const active = (b.dataset.rotationMode === 'random') === rotRandom;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
     const mixRunning = ['playing', 'starting'].includes(status);
     const nextVideoBtn = $('#btn-mix-next-video');
     if (nextVideoBtn) {
@@ -1220,12 +1228,6 @@
     $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
     $('#set-ondemand-min').value = settings.ondemand_minutes ?? 5;
-    const rotMode = settings.site_rotation_mode === 'random' ? 'random' : 'order';
-    $('#set-rotation-value').value = rotMode;
-    document.querySelectorAll('#set-rotation-mode .mode-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.rotationMode === rotMode);
-      b.setAttribute('aria-pressed', b.dataset.rotationMode === rotMode ? 'true' : 'false');
-    });
     $('#set-mix').checked = settings.mix_enabled !== false;
     $('#set-mix-ondemand').checked = settings.mix_on_demand !== false;
     $('#set-preload').checked = settings.preload_enabled !== false;
@@ -1243,7 +1245,6 @@
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
       ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-ondemand-min').value, 10) || 5) / 5) * 5)),
-      site_rotation_mode: $('#set-rotation-value').value === 'random' ? 'random' : 'order',
       mix_enabled: $('#set-mix').checked,
       mix_on_demand: $('#set-mix-ondemand').checked,
       preload_enabled: $('#set-preload').checked,
@@ -1778,16 +1779,17 @@
     $('#sites-list').addEventListener('click', onSitesClick);
     $('#sites-list').addEventListener('change', onSitesChange);
     $('#settings-form').addEventListener('submit', onSettingsSubmit);
-    $('#set-rotation-mode').addEventListener('click', (e) => {
+    $('#mix-rotation-mode').addEventListener('click', async (e) => {
       const btn = e.target.closest('.mode-btn');
       if (!btn) return;
       const mode = btn.dataset.rotationMode === 'random' ? 'random' : 'order';
-      $('#set-rotation-value').value = mode;
-      document.querySelectorAll('#set-rotation-mode .mode-btn').forEach((b) => {
-        const active = b.dataset.rotationMode === mode;
-        b.classList.toggle('active', active);
-        b.setAttribute('aria-pressed', active ? 'true' : 'false');
-      });
+      if (S.status && S.status.settings && S.status.settings.site_rotation_mode === mode) return;
+      try {
+        const res = await api('/api/settings', { method: 'PUT', body: JSON.stringify({ site_rotation_mode: mode }) });
+        if (S.status) S.status.settings = { ...(S.status.settings || {}), ...(res.settings || {}) };
+        toast(t('rotation_mode_saved', { mode: t(mode === 'random' ? 'set_rotation_random' : 'set_rotation_order') }));
+        await refreshStatus();
+      } catch (err) { toast(err.message, true); }
     });
 
     $('#btn-mix-next-video').addEventListener('click', async () => {
