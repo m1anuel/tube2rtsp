@@ -1642,14 +1642,17 @@ class StreamWorker:
         by_id = {s["id"]: s for s in sites}
         order = [s["id"] for s in sites]
         if self.mix_site_id not in by_id:
-            self.mix_site_id = self.start_site_id if self.start_site_id in by_id else order[0]
+            if self.start_site_id in by_id:
+                self.mix_site_id = self.start_site_id
+            else:
+                self.mix_site_id = self.manager.rotation_start_site(order)
             self.start_site_id = None
             self.mix_videos_on_site = 0
         attempts = 0
         while attempts <= len(order) and not self.stop_event.is_set():
             site = by_id.get(self.mix_site_id or "")
             if site is None:
-                self.mix_site_id = order[0]
+                self.mix_site_id = self.manager.rotation_start_site(order)
                 self.mix_videos_on_site = 0
                 site = by_id[self.mix_site_id]
             limit = max(1, int(site.get("count_before_switch") or 3))
@@ -2767,7 +2770,8 @@ class PreloadManager:
             site_id = worker.mix_site_id
             on_site = worker.mix_videos_on_site
         if site_id not in by_id:
-            site_id = order[0]
+            site_id = (self.manager.rotation_start_site(order)
+                       if self.manager is not None else order[0])
             on_site = 0
         # Bei Zufallsrotation eine stabile (einmalig gewürfelte) Reihenfolge für die
         # Planung verwenden, damit der Vorrat nicht bei jedem Planungslauf wechselt.
@@ -3298,6 +3302,7 @@ class WorkerManager:
         self._last_config_paths: set[str] = set()
         self._mix_idle_task: asyncio.Task | None = None
         self._mix_idle_since: float | None = None
+        self._mix_random_start: str | None = None
 
     # ------------------------------------------------------------------ Start/Stop
     async def startup(self) -> None:
@@ -3333,6 +3338,23 @@ class WorkerManager:
     def kick(self) -> None:
         self._wake.set()
         self.preloader.kick()
+
+    def rotation_start_site(self, order: list[str]) -> str:
+        """Startseite der Mix-Rotation: bei Zufall eine stabile zufällige Seite bis zum nächsten Wechsel."""
+        if not order:
+            return ""
+        mode = str(self.store.settings.get("site_rotation_mode", "order"))
+        if mode != "random":
+            self._mix_random_start = None
+            return order[0]
+        if self._mix_random_start not in order:
+            self._mix_random_start = random.choice(order)
+            site = self.store.get_site(self._mix_random_start) or {}
+            log.info("[mix] Zufallsrotation: Startseite %s", site.get("name", self._mix_random_start))
+        return self._mix_random_start
+
+    def reset_random_start(self) -> None:
+        self._mix_random_start = None
 
     async def pick_for_site(self, site: dict[str, Any]) -> VideoItem | None:
         """Nächstes Video einer Seite: zuerst aus dem vorab geladenen Vorrat, sonst frisch."""
@@ -3465,6 +3487,10 @@ class WorkerManager:
             for name, worker in list(self.workers.items()):
                 if worker.task is not None and worker.task.done():
                     self.workers.pop(name, None)
+                    if name == MIX_STREAM:
+                        self._mix_random_start = None
+                        self._mix_idle_since = None
+                        self.preloader.kick()
             mix_enabled = bool(self.store.settings.get("mix_enabled", True))
             mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
             worker = self.workers.get(MIX_STREAM)
@@ -3563,6 +3589,9 @@ class WorkerManager:
                 await self._mix_idle_task
             self._mix_idle_task = None
         self.workers.pop(worker.name, None)
+        if worker.name == MIX_STREAM:
+            self._mix_random_start = None
+            self._mix_idle_since = None
         await worker.stop()
 
     # ------------------------------------------------------------------ Öffentliche Steuerung
