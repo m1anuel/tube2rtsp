@@ -157,6 +157,14 @@
           <small data-i18n="set_download_limit_help">Globales Limit für alle Downloads (Vorladen und Wiedergabe) in Mbit/s – wie die Angabe beim Internetanschluss. Das jeweils nächste Video lädt ohne Limit, weitere Vorladungen werden gedrosselt. 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.</small>
         </label>
         <label class="field">
+          <span data-i18n="set_rotation_label">Seitenrotation</span>
+          <select id="set-rotation-mode" name="site_rotation_mode">
+            <option value="order" data-i18n="set_rotation_order">Reihenfolge</option>
+            <option value="random" data-i18n="set_rotation_random">Zufall</option>
+          </select>
+          <small data-i18n="set_rotation_help">Reihenfolge: Seiten nacheinander wie in der Liste. Zufall: Nach jedem Seitenwechsel wird zufällig eine andere aktive Seite gewählt.</small>
+        </label>
+        <label class="field">
           <span data-i18n="set_ondemand_label">On-Demand (Minuten)</span>
           <input id="set-ondemand-min" name="ondemand_minutes" type="number" min="5" max="1440" step="5">
           <small data-i18n="set_ondemand_help">Gilt für Mix- und Seitenkanäle: So viele Minuten laufen On-Demand-Streams nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen (einstellbar in 5-Minuten-Schritten).</small>
@@ -219,6 +227,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=27"></script>
+  <script src="/static/app.js?v=28"></script>
 </body>
 </html>

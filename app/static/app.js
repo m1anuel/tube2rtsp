@@ -40,6 +40,10 @@
       set_preload_help: 'So viele kommende Videos werden insgesamt vorbereitet – bereits fertige Folgevideos in der Mix-Warteschlange zählen mit. Sind genug Videos da, wird nichts weiter nachgeladen (0 = aus).',
       set_download_limit_label: 'Download-Geschwindigkeit max. (Mbit/s)',
       set_download_limit_help: 'Globales Limit für alle Downloads (Vorladen und Wiedergabe) in Mbit/s – wie die Angabe beim Internetanschluss. Das jeweils nächste Video lädt ohne Limit, weitere Vorladungen werden gedrosselt. 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.',
+      set_rotation_label: 'Seitenrotation',
+      set_rotation_order: 'Reihenfolge',
+      set_rotation_random: 'Zufall',
+      set_rotation_help: 'Reihenfolge: Seiten nacheinander wie in der Liste. Zufall: Nach jedem Seitenwechsel wird zufällig eine andere aktive Seite gewählt.',
       set_ondemand_label: 'On-Demand (Minuten)',
       set_ondemand_help: 'Gilt für Mix- und Seitenkanäle: So viele Minuten laufen On-Demand-Streams nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen (einstellbar in 5-Minuten-Schritten).',
       chk_mix: 'Mix-Kanal aktiv',
@@ -79,6 +83,7 @@
       next_site_tip_min: 'Mindestens zwei aktivierte Seiten nötig',
       next_site_tip_stopped: 'Mix-Kanal läuft gerade nicht',
       next_site_tip_ok: 'Sofort zur nächsten aktivierten Seite springen (Stream bleibt verbunden)',
+      next_site_tip_ok_random: 'Sofort zu einer zufälligen anderen aktivierten Seite springen (Stream bleibt verbunden)',
       meta_source: 'Quelle: {label}',
       mix_prefetch_next: 'Nächstes wird vorbereitet: ',
       mix_err_title: 'Stream-Fehler',
@@ -100,6 +105,7 @@
       toast_switch_site: 'Wechsle zu „{name}“ – Stream bleibt verbunden.',
       cycle_page: 'Seite {idx}/{total}: {name} · {v}/{limit} Videos',
       cycle_switch_after: ' · Wechsel nach diesem Video',
+      cycle_random: ' · Zufall',
       pending_ready: 'Bereit zum Abspielen',
       pending_phase_loading: 'Lädt …',
       pending_phase_processing: 'Wird bearbeitet …',
@@ -281,6 +287,10 @@
       set_preload_help: 'Total number of upcoming videos prepared in advance; already finished videos in the mix queue count toward this total. Nothing extra is downloaded once enough videos are ready (0 = off).',
       set_download_limit_label: 'Max download speed (Mbit/s)',
       set_download_limit_help: 'Global limit for all downloads (preload and playback) in Mbit/s, like your internet connection speed. The next video to be played always loads without limit; further preloads are throttled. 0 = unlimited; parallel connections share the limit.',
+      set_rotation_label: 'Site rotation',
+      set_rotation_order: 'In order',
+      set_rotation_random: 'Random',
+      set_rotation_help: 'In order: sites one after another as in the list. Random: after each site switch a random other enabled site is chosen.',
       set_ondemand_label: 'On-demand (minutes)',
       set_ondemand_help: 'Applies to mix and site channels: how many minutes on-demand streams keep running after the last viewer disconnects before stopping (settable in 5-minute steps).',
       chk_mix: 'Mix channel enabled',
@@ -320,6 +330,7 @@
       next_site_tip_min: 'At least two enabled sites required',
       next_site_tip_stopped: 'Mix channel is not running',
       next_site_tip_ok: 'Jump to the next enabled site immediately (stream stays connected)',
+      next_site_tip_ok_random: 'Jump to a random other enabled site immediately (stream stays connected)',
       meta_source: 'Source: {label}',
       mix_prefetch_next: 'Preparing next: ',
       mix_err_title: 'Stream error',
@@ -341,6 +352,7 @@
       toast_switch_site: 'Switching to “{name}” – stream stays connected.',
       cycle_page: 'Site {idx}/{total}: {name} · {v}/{limit} videos',
       cycle_switch_after: ' · switch after this video',
+      cycle_random: ' · random',
       pending_ready: 'Ready to play',
       pending_phase_loading: 'Loading …',
       pending_phase_processing: 'Processing …',
@@ -814,9 +826,10 @@
     if (nextBtn) {
       const enabledCount = (st.sites || []).filter((x) => x.enabled).length;
       nextBtn.disabled = !(enabled !== false && enabledCount > 1 && mixRunning);
+      const rotRandom = ((st.settings && st.settings.site_rotation_mode) || 'order') === 'random';
       nextBtn.title = enabledCount < 2
         ? t('next_site_tip_min')
-        : (!mixRunning ? t('next_site_tip_stopped') : t('next_site_tip_ok'));
+        : (!mixRunning ? t('next_site_tip_stopped') : t(rotRandom ? 'next_site_tip_ok_random' : 'next_site_tip_ok'));
     }
     const restartBtn = $('#btn-mix-restart');
     if (restartBtn) {
@@ -934,6 +947,7 @@
       const idx = cyc.sites.findIndex((s) => s.id === cyc.current_site_id);
       let txt = esc(t('cycle_page', { idx: idx + 1, total: cyc.sites.length, name: cyc.current_site_name, v: cyc.videos_on_site, limit: cyc.limit }));
       if (cyc.videos_on_site >= cyc.limit) txt += esc(t('cycle_switch_after'));
+      if (((st.settings && st.settings.site_rotation_mode) || 'order') === 'random') txt += esc(t('cycle_random'));
       cycleEl.innerHTML = `<div class="cycle-chips">${chips}</div><div class="cycle-text">${txt}</div>`;
     }
 
@@ -1242,6 +1256,7 @@
     $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
     $('#set-ondemand-min').value = settings.ondemand_minutes ?? 5;
+    $('#set-rotation-mode').value = settings.site_rotation_mode === 'random' ? 'random' : 'order';
     $('#set-mix').checked = settings.mix_enabled !== false;
     $('#set-mix-ondemand').checked = settings.mix_on_demand !== false;
     $('#set-preload').checked = settings.preload_enabled !== false;
@@ -1259,6 +1274,7 @@
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
       ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-ondemand-min').value, 10) || 5) / 5) * 5)),
+      site_rotation_mode: $('#set-rotation-mode').value === 'random' ? 'random' : 'order',
       mix_enabled: $('#set-mix').checked,
       mix_on_demand: $('#set-mix-ondemand').checked,
       preload_enabled: $('#set-preload').checked,

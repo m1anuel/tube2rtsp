@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import socket
@@ -544,6 +545,19 @@ def path_is_live(info: dict[str, Any] | None) -> bool:
         return False
     source = info.get("source")
     return bool(info.get("ready")) or source is not None or bool(info.get("readyTime"))
+
+
+def _next_rotation_site(order: list[str], current_id: str | None, mode: str) -> str:
+    """Nächste Seite der Mix-Rotation: Reihenfolge oder zufällig (nie die aktuelle, wenn >1)."""
+    if not order:
+        return ""
+    if len(order) == 1:
+        return order[0]
+    if mode == "random":
+        choices = [sid for sid in order if sid != current_id]
+        return random.choice(choices) if choices else order[0]
+    idx = order.index(current_id) if current_id in order else -1
+    return order[(idx + 1) % len(order)]
 
 
 # ============================================================================ Worker
@@ -1647,8 +1661,9 @@ class StreamWorker:
                     self._update_cycle(by_id, order, site, limit)
                     return item
                 log.debug("[%s] Keine Videos von %s verfügbar – nächste Seite", self.name, site.get("name"))
-            idx = order.index(self.mix_site_id)
-            self.mix_site_id = order[(idx + 1) % len(order)]
+            self.mix_site_id = _next_rotation_site(
+                order, self.mix_site_id, str(self.store.settings.get("site_rotation_mode", "order")),
+            )
             self.mix_videos_on_site = 0
             attempts += 1
         return None
@@ -2665,6 +2680,8 @@ class PreloadManager:
         self._wake_event: asyncio.Event | None = None
         self._started = False
         self._exhausted_sites: set[str] = set()
+        self._random_plan_order: list[str] = []
+        self._random_plan_key: tuple[Any, ...] = ()
 
     # ------------------------------------------------------------------ Lebenszyklus
     async def start(self) -> None:
@@ -2752,13 +2769,26 @@ class PreloadManager:
         if site_id not in by_id:
             site_id = order[0]
             on_site = 0
+        # Bei Zufallsrotation eine stabile (einmalig gewürfelte) Reihenfolge für die
+        # Planung verwenden, damit der Vorrat nicht bei jedem Planungslauf wechselt.
+        plan_order = order
+        mode = str(self.store.settings.get("site_rotation_mode", "order"))
+        if mode == "random" and len(order) > 1:
+            current_id = site_id or order[0]
+            key = (tuple(order), current_id)
+            if self._random_plan_key != key or len(self._random_plan_order) != len(order) - 1:
+                others = [sid for sid in order if sid != current_id]
+                random.shuffle(others)
+                self._random_plan_order = others
+                self._random_plan_key = key
+            plan_order = [current_id] + [sid for sid in self._random_plan_order if sid in by_id and sid != current_id]
         plan: list[dict[str, Any]] = []
-        guard = count * len(order) + len(order) + 2
+        guard = count * len(plan_order) + len(plan_order) + 2
         while len(plan) < count and guard > 0:
             guard -= 1
             site = by_id.get(site_id or "")
             if site is None:
-                site_id = order[0]
+                site_id = plan_order[0]
                 on_site = 0
                 continue
             limit = max(1, int(site.get("count_before_switch") or 3))
@@ -2767,8 +2797,8 @@ class PreloadManager:
                 plan.extend([site] * take)
                 on_site += take
             if on_site >= limit:
-                idx = order.index(site_id or order[0])
-                site_id = order[(idx + 1) % len(order)]
+                idx = plan_order.index(site_id or plan_order[0]) if (site_id or plan_order[0]) in plan_order else -1
+                site_id = plan_order[(idx + 1) % len(plan_order)]
                 on_site = 0
         return plan
 
@@ -3626,7 +3656,8 @@ class WorkerManager:
                 current_id = worker.mix_site_id or (worker.state.get("cycle") or {}).get("current_site_id")
             if current_id not in order:
                 current_id = order[0]
-            next_id = order[(order.index(current_id) + 1) % len(order)]
+            rot_mode = str(self.store.settings.get("site_rotation_mode", "order"))
+            next_id = _next_rotation_site(order, current_id, rot_mode)
             next_site = self.store.get_site(next_id) or {}
             mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
             if mix_on_demand and (worker is None or not worker.is_running()):

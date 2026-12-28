@@ -28,6 +28,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "mix_enabled": True,          # Mix-Kanal aktiv
     "mix_on_demand": True,        # Mix-Kanal nur bei Zugriff starten, ohne Zuschauer stoppen
     "ondemand_minutes": 5,        # gemeinsamer On-Demand-Nachlauf (Mix + Seiten) in Minuten (5er-Schritte)
+    "site_rotation_mode": "order",  # Seitenrotation: order (Reihenfolge) | random (Zufall)
     "preload_enabled": True,      # nächste Videos im Hintergrund vorladen/testen
     "preload_count": 2,           # so viele kommende Videos gesamt entlang der Mix-Rotation vorladen
     "download_limit_mbps": 0,     # globales Download-Limit in Mbit/s (0 = unbegrenzt)
@@ -90,6 +91,7 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     else:
         od_min = 5
     out["ondemand_minutes"] = max(5, min(1440, int(round(od_min / 5.0)) * 5))
+    out["site_rotation_mode"] = "random" if str(raw.get("site_rotation_mode") or "order").strip().lower() == "random" else "order"
     if "preload_enabled" in raw:
         out["preload_enabled"] = bool(raw["preload_enabled"])
     # Migration: alte Einstellung „pro Seite“ wird zum allgemeinen Vorrat (gesamt).
