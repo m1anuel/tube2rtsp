@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=38">
+  <link rel="stylesheet" href="/static/style.css?v=39">
 </head>
 <body>
   <header class="topbar">
@@ -97,21 +97,23 @@
           </div>
         </div>
         <div class="now-side">
-          <div class="side-block">
-            <div id="mix-rotation-mode" class="mode-toggle rotation-mode-toggle" role="group" aria-label="Seitenrotation">
-              <button type="button" class="mode-btn active" data-rotation-mode="order" data-i18n-title="set_rotation_order_tip" data-i18n-aria="set_rotation_order_tip" data-i18n-tip="set_rotation_order_tip" title="Reihenfolge">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h11M4 12h11M4 18h11"/><path d="M18.5 8.5L22 12l-3.5 3.5"/></svg>
-              </button>
-              <button type="button" class="mode-btn" data-rotation-mode="random" data-i18n-title="set_rotation_random_tip" data-i18n-aria="set_rotation_random_tip" data-i18n-tip="set_rotation_random_tip" title="Zufall">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
-              </button>
+          <div class="side-block rotation-box">
+            <div class="rotation-head">
+              <div>
+                <div class="label" data-i18n="mix_rotation">Rotation</div>
+                <div id="mix-rotation-state" class="rotation-state">–</div>
+              </div>
+              <div id="mix-rotation-mode" class="mode-toggle rotation-mode-toggle" role="group" aria-label="Seitenrotation">
+                <button type="button" class="mode-btn active" data-rotation-mode="order" data-i18n-title="set_rotation_order_tip" data-i18n-aria="set_rotation_order_tip" data-i18n-tip="set_rotation_order_tip" title="Reihenfolge">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h11M4 12h11M4 18h11"/><path d="M18.5 8.5L22 12l-3.5 3.5"/></svg>
+                </button>
+                <button type="button" class="mode-btn" data-rotation-mode="random" data-i18n-title="set_rotation_random_tip" data-i18n-aria="set_rotation_random_tip" data-i18n-tip="set_rotation_random_tip" title="Zufall">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+                </button>
+              </div>
             </div>
-            <button id="btn-mix-lock-site" class="btn lock-site-btn" type="button">
-              <span class="lock-dot" aria-hidden="true"></span>
-              <span id="mix-lock-label">Stream ab jetzt nur von dieser Seite</span>
-            </button>
-            <small id="mix-lock-hint" class="lock-hint"></small>
             <div id="mix-lock-sites" class="lock-site-list" role="group" aria-label="Seite wählen"></div>
+            <small id="mix-lock-hint" class="lock-hint"></small>
           </div>
         </div>
         <div id="mix-playlist-card" class="mix-playlist-card">
@@ -253,6 +255,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=48"></script>
+  <script src="/static/app.js?v=49"></script>
 </body>
 </html>
