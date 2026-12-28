@@ -152,6 +152,11 @@
           <small data-i18n="set_min_help">Videos, die kürzer sind, werden bei der Auswahl übersprungen (0 = keine Mindestdauer).</small>
         </label>
         <label class="field">
+          <span data-i18n="set_max_label">Maximaldauer der Videos (Minuten)</span>
+          <input id="set-max-duration" name="max_video_minutes" type="number" min="0" max="600" step="1">
+          <small data-i18n="set_max_help">Videos, die länger sind, werden bei der Auswahl übersprungen (0 = keine Maximaldauer).</small>
+        </label>
+        <label class="field">
           <span data-i18n="set_preload_label">Videos vorladen (gesamt)</span>
           <input id="set-preload-count" name="preload_count" type="number" min="0" max="20" step="1">
           <small data-i18n="set_preload_help">So viele kommende Videos werden insgesamt vorbereitet – bereits fertige Folgevideos in der Mix-Warteschlange zählen mit. Sind genug Videos da, wird nichts weiter nachgeladen (0 = aus).</small>
@@ -224,6 +229,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=32"></script>
+  <script src="/static/app.js?v=33"></script>
 </body>
 </html>

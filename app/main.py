@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.27.2"
+APP_VERSION = "1.28.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -659,8 +659,10 @@ async def api_settings_put(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if int(old.get("ondemand_minutes", 5)) != int(new.get("ondemand_minutes", 5)):
         # MediaMTX-Pfade aktualisieren, ohne laufende Streams zu unterbrechen (aktive Pfade später).
         await app.state.manager.apply_ondemand_configs()
-    if int(old.get("min_video_minutes", 0)) != int(new.get("min_video_minutes", 0)):
-        # Mindestdauer geändert: gefilterte Videos neu bewerten und Vorrat neu aufbauen.
+    if (int(old.get("min_video_minutes", 0)) != int(new.get("min_video_minutes", 0))
+            or int(old.get("max_video_minutes", 0)) != int(new.get("max_video_minutes", 0))):
+        # Mindest-/Maximaldauer geändert: gefilterte Videos neu bewerten und Vorrat neu aufbauen.
+        # Laufende/gerade startende Videos bleiben geschützt (siehe PreloadManager.in_use).
         app.state.scheduler.clear_filtered()
         app.state.manager.preloader.reset_all()
     if int(old.get("refresh_interval_minutes", 10)) != int(new.get("refresh_interval_minutes", 10)):

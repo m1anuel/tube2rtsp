@@ -337,6 +337,10 @@ class VideoTooShort(Exception):
     """Video ist kürzer als die eingestellte Mindestdauer und wird übersprungen."""
 
 
+class VideoTooLong(Exception):
+    """Video ist länger als die eingestellte Maximaldauer und wird übersprungen."""
+
+
 def _download_aborted(obj: Any) -> bool:
     """Download-Abbruch prüfen (Worker-Stopp oder laufender Seitenwechsel)."""
     if obj.stop_event.is_set():
@@ -1482,9 +1486,10 @@ class StreamWorker:
                 raise
             except Exception as exc:
                 msg = str(exc) or exc.__class__.__name__
-                if isinstance(exc, VideoTooShort):
-                    log.info("[%s] Video zu kurz übersprungen (%s – %s): %s",
-                             self.name, item.site_name, item.title[:70], msg)
+                if isinstance(exc, (VideoTooShort, VideoTooLong)):
+                    kind = "lang" if isinstance(exc, VideoTooLong) else "kurz"
+                    log.info("[%s] Video zu %s übersprungen (%s – %s): %s",
+                             self.name, kind, item.site_name, item.title[:70], msg)
                     self.scheduler.mark_filtered(item, msg)
                     self.held.discard(item.uid)
                     self._pick_snapshots.pop(item.uid, None)
@@ -2442,6 +2447,11 @@ class StreamWorker:
             raise VideoTooShort(
                 f"zu kurz ({int(round(src_duration))} s < Mindestdauer {int(round(min_seconds))} s)"
             )
+        max_seconds = self.scheduler.max_video_seconds()
+        if max_seconds > 0 and 0 < src_duration and src_duration > max_seconds + 0.5:
+            raise VideoTooLong(
+                f"zu lang ({int(round(src_duration))} s > Maximaldauer {int(round(max_seconds))} s)"
+            )
         copy_video = vcodec in ("h264", "hevc")
         reencoded = False
         if not copy_video:
@@ -3000,6 +3010,11 @@ class PreloadManager:
                 raise VideoTooShort(
                     f"zu kurz ({int(round(actual_dur))} s < Mindestdauer {int(round(min_seconds))} s)"
                 )
+            max_seconds = self.scheduler.max_video_seconds()
+            if max_seconds > 0 and 0 < actual_dur and actual_dur > max_seconds + 0.5:
+                raise VideoTooLong(
+                    f"zu lang ({int(round(actual_dur))} s > Maximaldauer {int(round(max_seconds))} s)"
+                )
             # Vorbereitung schon beim Vorladen: Lautheit messen + Ton normalisieren und
             # als MPEG-TS ablegen. Beim Abspielen ist dann nur noch ein schneller
             # Copy-Remux auf die aktuelle Zeitachse nötig (kein Warten auf AAC-Encode).
@@ -3089,14 +3104,15 @@ class PreloadManager:
             entry.error = "abgebrochen"
             self._cleanup_entry(entry, remove_from_dict=True, release=True)
             raise
-        except VideoTooShort as exc:
+        except (VideoTooShort, VideoTooLong) as exc:
             msg = str(exc)
             entry.state = "failed"
             entry.error = msg
             entry.detail = msg
             self.scheduler.mark_filtered(item, msg)
             self._cleanup_entry(entry, remove_from_dict=True, release=False)
-            log.info("[preload:%s] Übersprungen (zu kurz): %s – %s", slug, item.title[:60], msg)
+            kind = "zu lang" if isinstance(exc, VideoTooLong) else "zu kurz"
+            log.info("[preload:%s] Übersprungen (%s): %s – %s", slug, kind, item.title[:60], msg)
         except Exception as exc:
             msg = str(exc) or exc.__class__.__name__
             entry.state = "failed"
@@ -3757,6 +3773,9 @@ class WorkerManager:
                 if not site or not site.get("enabled", True):
                     return
                 cfg = self._ondemand_cfg()
+            # Delete + Add statt Patch: Nur ein neuer Pfad setzt MediaMTX' internen
+            # runOnDemand-Schließzustand (available=false) zuverlässig zurück.
+            await self.mtx.delete_path(path)
             await self.mtx.add_or_patch_path(path, cfg)
         except Exception as exc:
             log.debug("On-Demand-Pfad %s zurücksetzen fehlgeschlagen: %s", path, exc)

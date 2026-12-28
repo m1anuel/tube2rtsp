@@ -206,6 +206,12 @@ class PlaylistManager:
         except Exception:
             return 0.0
 
+    def max_video_seconds(self) -> float:
+        try:
+            return max(0.0, float(self.store.settings.get("max_video_minutes", 0) or 0) * 60.0)
+        except Exception:
+            return 0.0
+
     def _too_short(self, rt: SiteRuntime, item: VideoItem) -> bool:
         if item.id in rt.filtered:
             return True
@@ -215,8 +221,17 @@ class PlaylistManager:
         dur = parse_duration_seconds(item.duration)
         return dur is not None and dur < minimum - 0.5
 
+    def _too_long(self, rt: SiteRuntime, item: VideoItem) -> bool:
+        if item.id in rt.filtered:
+            return True
+        maximum = self.max_video_seconds()
+        if maximum <= 0:
+            return False
+        dur = parse_duration_seconds(item.duration)
+        return dur is not None and dur > maximum + 0.5
+
     def mark_filtered(self, item: VideoItem, reason: str = "") -> None:
-        """Video wegen zu geringer Dauer aus der Auswahl nehmen (nicht als Fehler/Verlauf)."""
+        """Video wegen Dauerfilter (zu kurz/lang) aus der Auswahl nehmen (nicht als Fehler/Verlauf)."""
         rt = self.runtime(item.site_id)
         rt.filtered.add(item.id)
         self.in_use.discard(item.uid)
@@ -320,7 +335,7 @@ class PlaylistManager:
                         continue
                     if self._is_failed(rt, it.id):
                         continue
-                    if self._too_short(rt, it):
+                    if self._too_short(rt, it) or self._too_long(rt, it):
                         continue
                     if it.uid in self.in_use:
                         fallback.append(it)
@@ -373,7 +388,7 @@ class PlaylistManager:
             for it in fallback:
                 if self._is_failed(rt, it.id):
                     continue
-                if self._too_short(rt, it):
+                if self._too_short(rt, it) or self._too_long(rt, it):
                     continue
                 if it.uid in self.in_use:
                     continue
