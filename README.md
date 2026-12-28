@@ -108,13 +108,11 @@ sort order, and description.
   the rotation; the RTSP stream stays connected and clients keep playing without reconnecting.
 - **Repeat** (toggle next to Next video) loops the current mix video until switched off; the
   stream stays connected, the rotation pauses and resumes afterwards.
-- **Next site** on the mix channel jumps to the next active site immediately while the mix is
-  running; the RTSP stream stays connected and clients keep playing without reconnecting.
-- **Restart mix** restarts the mix channel while it is running.
-- **Reload lists** clears list caches and preload pools.
+- **Rotation chips** on the mix channel switch directly to a chosen active site; the RTSP stream
+  stays connected and clients keep playing without reconnecting.
 - Per site: test, reload list, next video (restarts that site's stream), stop stream, edit, delete.
-  Per-site channels are on demand: they start when a client connects and stop after the configured
-  grace period without viewers; the mix channel always stays live.
+  Mix and per-site channels are on demand: they start when a client connects and stop after the
+  configured shared grace period without viewers (mix on-demand can be disabled separately).
 
 ## Architecture
 

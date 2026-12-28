@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.26.1"
+APP_VERSION = "1.26.2"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -590,13 +590,6 @@ async def api_site_refresh(site_id: str) -> dict[str, Any]:
     return {"ok": True}
 
 
-@app.post("/api/playlists/refresh")
-async def api_refresh_all() -> dict[str, Any]:
-    await app.state.manager.refresh_playlists()
-    app.state.manager.kick()
-    return {"ok": True}
-
-
 @app.post("/api/sites/test")
 async def api_site_test(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """Entwurf testen: Liste der gewählten Sortierung holen und erstes Video auflösen."""
@@ -670,22 +663,6 @@ async def api_settings_put(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         app.state.manager.force_list_refresh()
     app.state.manager.kick()
     return {"ok": True, "settings": _public_settings(store)}
-
-
-@app.post("/api/streams/{name}/restart")
-async def api_stream_restart(name: str) -> dict[str, Any]:
-    if name != MIX_STREAM:
-        raise HTTPException(status_code=400, detail="Nur der Mix-Kanal kann neu gestartet werden.")
-    ok = await app.state.manager.restart_stream(name)
-    return {"ok": ok}
-
-
-@app.post("/api/mix/next-site")
-async def api_mix_next_site() -> dict[str, Any]:
-    res = await app.state.manager.skip_to_next_site()
-    if not res.get("ok"):
-        raise HTTPException(status_code=400, detail=res.get("detail") or "Seitenwechsel nicht möglich")
-    return res
 
 
 @app.post("/api/mix/next-video")

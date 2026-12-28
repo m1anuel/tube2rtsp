@@ -18,9 +18,6 @@
       mix_now: 'Läuft gerade',
       mix_rotation: 'Rotation',
       mix_up_next: 'Danach',
-      btn_next_site: '⏭ Nächste Seite',
-      btn_restart_mix: '↻ Mix neu starten',
-      btn_reload_lists: '⟳ Listen neu laden',
       hint_passthrough: 'Pass-through: Video wird nicht neu kodiert, Ton auf einheitliche Lautheit normalisiert (AAC).',
       sites_title: 'Seiten',
       sites_sub: 'Reihenfolge = Rotation im Mix. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream (startet bei RTSP-Zugriff).',
@@ -80,10 +77,6 @@
       mix_pill_wait_publisher: 'wartet auf Publisher',
       viewers_one: '1 Zuschauer',
       viewers_many: '{n} Zuschauer',
-      next_site_tip_min: 'Mindestens zwei aktivierte Seiten nötig',
-      next_site_tip_stopped: 'Mix-Kanal läuft gerade nicht',
-      next_site_tip_ok: 'Sofort zur nächsten aktivierten Seite springen (Stream bleibt verbunden)',
-      next_site_tip_ok_random: 'Sofort zu einer zufälligen anderen aktivierten Seite springen (Stream bleibt verbunden)',
       meta_source: 'Quelle: {label}',
       mix_prefetch_next: 'Nächstes wird vorbereitet: ',
       mix_err_title: 'Stream-Fehler',
@@ -93,7 +86,6 @@
       mix_idle_title: 'Mix-Kanal ist im On-Demand-Modus',
       mix_idle_detail: 'Startet automatisch bei RTSP-/HLS-Zugriff und stoppt nach {n} Minuten ohne Zuschauer.',
       mix_idle_cycle: 'Wird beim Start des Mix-Kanals aufgebaut.',
-      mix_idle_restart_tip: 'Im On-Demand-Modus startet der Mix automatisch bei Zugriff',
       mix_stopped_title: 'Mix-Kanal ist gestoppt',
       mix_stopped_detail: 'Wird automatisch neu gestartet …',
       mix_loading_next: 'Lade nächstes Video …',
@@ -241,8 +233,6 @@
       toast_repeat_off: 'Wiederholen ausgeschaltet – Rotation läuft weiter.',
       toast_next_site: 'Wechsle zu „{name}“ – Stream bleibt verbunden.',
       next_site_fallback: 'nächste Seite',
-      toast_mix_restarted: 'Mix-Kanal wird neu gestartet – Zuschauer müssen sich ggf. neu verbinden.',
-      toast_lists_reloaded: 'Alle Listen werden neu geladen.',
       presets_failed: 'Voreinstellungen konnten nicht geladen werden: ',
       toast_please_name: 'Bitte einen Namen angeben.',
       toast_base_url_invalid: 'Basis-URL muss mit http:// oder https:// beginnen.',
@@ -265,9 +255,6 @@
       mix_now: 'Now playing',
       mix_rotation: 'Rotation',
       mix_up_next: 'Up next',
-      btn_next_site: '⏭ Next site',
-      btn_restart_mix: '↻ Restart mix',
-      btn_reload_lists: '⟳ Reload lists',
       hint_passthrough: 'Pass-through: video is not re-encoded, audio is normalized to consistent loudness (AAC).',
       sites_title: 'Sites',
       sites_sub: 'Order = rotation in the mix. Every enabled site also gets its own on-demand stream (starts on RTSP access).',
@@ -327,10 +314,6 @@
       mix_pill_wait_publisher: 'waiting for publisher',
       viewers_one: '1 viewer',
       viewers_many: '{n} viewers',
-      next_site_tip_min: 'At least two enabled sites required',
-      next_site_tip_stopped: 'Mix channel is not running',
-      next_site_tip_ok: 'Jump to the next enabled site immediately (stream stays connected)',
-      next_site_tip_ok_random: 'Jump to a random other enabled site immediately (stream stays connected)',
       meta_source: 'Source: {label}',
       mix_prefetch_next: 'Preparing next: ',
       mix_err_title: 'Stream error',
@@ -340,7 +323,6 @@
       mix_idle_title: 'Mix channel is in on-demand mode',
       mix_idle_detail: 'Starts automatically on RTSP/HLS access and stops after {n} minutes without viewers.',
       mix_idle_cycle: 'Will be built when the mix channel starts.',
-      mix_idle_restart_tip: 'In on-demand mode the mix starts automatically on access',
       mix_stopped_title: 'Mix channel is stopped',
       mix_stopped_detail: 'Restarting automatically …',
       mix_loading_next: 'Loading next video …',
@@ -488,8 +470,6 @@
       toast_repeat_off: 'Repeat disabled – rotation continues.',
       toast_next_site: 'Switching to “{name}” – stream stays connected.',
       next_site_fallback: 'next site',
-      toast_mix_restarted: 'Mix channel restarting – viewers may need to reconnect.',
-      toast_lists_reloaded: 'All lists are being reloaded.',
       presets_failed: 'Could not load presets: ',
       toast_please_name: 'Please enter a name.',
       toast_base_url_invalid: 'Base URL must start with http:// or https://.',
@@ -822,22 +802,6 @@
       repeatVideoBtn.dataset.tip = t('btn_repeat_tip');
       repeatVideoBtn.setAttribute('aria-label', t('btn_repeat_tip'));
     }
-    const nextBtn = $('#btn-mix-next-site');
-    if (nextBtn) {
-      const enabledCount = (st.sites || []).filter((x) => x.enabled).length;
-      nextBtn.disabled = !(enabled !== false && enabledCount > 1 && mixRunning);
-      const rotRandom = ((st.settings && st.settings.site_rotation_mode) || 'order') === 'random';
-      nextBtn.title = enabledCount < 2
-        ? t('next_site_tip_min')
-        : (!mixRunning ? t('next_site_tip_stopped') : t(rotRandom ? 'next_site_tip_ok_random' : 'next_site_tip_ok'));
-    }
-    const restartBtn = $('#btn-mix-restart');
-    if (restartBtn) {
-      const idleOnDemand = status === 'idle';
-      restartBtn.disabled = enabled === false || idleOnDemand;
-      restartBtn.title = idleOnDemand ? t('mix_idle_restart_tip') : '';
-    }
-
     const titleEl = $('#mix-title');
     const badgeEl = $('#mix-site-badge');
     const metaEl = $('#mix-meta');
@@ -1839,28 +1803,6 @@
         const current = !!(S.status && S.status.mix && S.status.mix.repeat);
         const res = await api('/api/mix/repeat', { method: 'POST', body: JSON.stringify({ enabled: !current }) });
         toast(res.enabled ? t('toast_repeat_on') : t('toast_repeat_off'));
-        await refreshStatus();
-      } catch (e) { toast(e.message, true); }
-    });
-    $('#btn-mix-next-site').addEventListener('click', async () => {
-      try {
-        const res = await api('/api/mix/next-site', { method: 'POST' });
-        toast(t('toast_next_site', { name: res.next_site_name || t('next_site_fallback') }));
-        S.lastSitesSig = '';
-        await refreshStatus();
-      } catch (e) { toast(e.message, true); }
-    });
-    $('#btn-mix-restart').addEventListener('click', async () => {
-      try {
-        await api('/api/streams/mix/restart', { method: 'POST' });
-        toast(t('toast_mix_restarted'));
-        await refreshStatus();
-      } catch (e) { toast(e.message, true); }
-    });
-    $('#btn-refresh-lists').addEventListener('click', async () => {
-      try {
-        await api('/api/playlists/refresh', { method: 'POST' });
-        toast(t('toast_lists_reloaded'));
         await refreshStatus();
       } catch (e) { toast(e.message, true); }
     });
