@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=30">
+  <link rel="stylesheet" href="/static/style.css?v=31">
 </head>
 <body>
   <header class="topbar">
@@ -81,8 +81,17 @@
               <span id="mix-site-badge" class="badge hidden"></span>
               <span id="mix-meta" class="meta"></span>
             </div>
-            <div id="mix-title" class="now-title">–</div>
-            <div class="progress"><div id="mix-progress-bar" class="progress-bar" style="width:0%"></div></div>
+            <div class="now-title-row">
+              <div id="mix-thumb-wrap" class="now-thumb-wrap hidden" aria-hidden="true">
+                <span class="pl-thumb-ph">▶</span>
+                <img id="mix-thumb" class="now-thumb" alt="" loading="lazy" onerror="this.style.display='none'">
+              </div>
+              <div id="mix-title" class="now-title">–</div>
+            </div>
+            <div id="mix-progress-track" class="progress" role="slider" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+              <div id="mix-progress-bar" class="progress-bar" style="width:0%"></div>
+              <div id="mix-progress-knob" class="progress-knob"></div>
+            </div>
             <div class="progress-meta"><span id="mix-position">0:00</span><span id="mix-duration">0:00</span></div>
             <div id="mix-detail" class="detail"></div>
           </div>
@@ -238,6 +247,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=39"></script>
+  <script src="/static/app.js?v=40"></script>
 </body>
 </html>

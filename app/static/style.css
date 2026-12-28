@@ -279,13 +279,32 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 .url-row.small code { font-size: 0.78rem; color: #d8c7f5; white-space: normal; overflow: visible; overflow-wrap: anywhere; text-overflow: clip; line-height: 1.35; }
 
 .now-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 22px; margin-top: 20px; }
+.now-title-row { display: flex; align-items: flex-start; gap: 12px; margin: 8px 0 14px; min-width: 0; }
+.now-thumb-wrap {
+  position: relative; width: 96px; height: 54px; border-radius: 9px; overflow: hidden;
+  background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border);
+  display: grid; place-items: center; flex: none;
+}
+.now-thumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .now-title {
-  font-size: 1.28rem; font-weight: 650; line-height: 1.3; margin: 8px 0 14px;
+  flex: 1; min-width: 0;
+  font-size: 1.28rem; font-weight: 650; line-height: 1.3; margin: 0;
   overflow-wrap: anywhere;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .now-title.loading { color: var(--muted); font-weight: 550; }
-.progress { height: 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+.progress { height: 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.07); position: relative; }
+.progress.interactive { cursor: pointer; touch-action: none; }
+.progress.interactive:focus-visible { outline: 2px solid rgba(196, 181, 253, 0.8); outline-offset: 3px; }
+.progress-knob {
+  position: absolute; top: 50%; left: 0%; width: 14px; height: 14px;
+  margin-left: -7px; margin-top: -7px; border-radius: 50%;
+  background: #fff; box-shadow: 0 0 0 3px rgba(168, 85, 247, 0.35), 0 2px 6px rgba(0, 0, 0, 0.45);
+  opacity: 0; transform: scale(0.8); transition: opacity 0.12s, transform 0.12s; pointer-events: none;
+}
+.progress.interactive:hover .progress-knob,
+.progress.interactive.dragging .progress-knob,
+.progress.interactive:focus-visible .progress-knob { opacity: 1; transform: scale(1); }
 .progress-bar {
   height: 100%; border-radius: 999px; background: var(--gradient);
   transition: width 0.9s linear; min-width: 0;

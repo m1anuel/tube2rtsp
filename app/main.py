@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.34.0"
+APP_VERSION = "1.35.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -331,6 +331,9 @@ async def build_status() -> dict[str, Any]:
     if preload_total > 0:
         upcoming = upcoming[:preload_total]
     mix_status["upcoming"] = upcoming
+    cur_mix = mix_status.get("current")
+    if isinstance(cur_mix, dict):
+        cur_mix["has_thumb"] = thumb_exists(str(cur_mix.get("uid") or ""))
     sites_out: list[dict[str, Any]] = []
     for site in store.sorted_sites():
         path = site_path(site)
@@ -712,6 +715,18 @@ async def api_mix_next_video() -> dict[str, Any]:
     res = await app.state.manager.skip_to_next_video()
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("detail") or "Nächstes Video nicht möglich")
+    return res
+
+
+@app.post("/api/mix/seek")
+async def api_mix_seek(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    try:
+        position = float(body.get("position"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Ungültige Position") from exc
+    res = await app.state.manager.seek_current(position)
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("detail") or "Spulen nicht möglich")
     return res
 
 

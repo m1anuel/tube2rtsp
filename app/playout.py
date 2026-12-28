@@ -413,6 +413,10 @@ class SegmentSwitchAborted(Exception):
     """Aktuelles Segment wird wegen eines Seitenwechsels vorzeitig beendet (Publisher bleibt an)."""
 
 
+class SegmentSeekAborted(Exception):
+    """Aktuelles Segment wird für einen Sprung innerhalb des Videos unterbrochen."""
+
+
 class VideoTooShort(Exception):
     """Video ist kürzer als die eingestellte Mindestdauer und wird übersprungen."""
 
@@ -655,6 +659,10 @@ class StreamWorker:
         self.producer_task: asyncio.Task | None = None
         self.filler_task: asyncio.Task | None = None
         self._writing_seg: "Segment | None" = None
+        self._video_src: "Segment | None" = None   # vollständige Quelle des laufenden Videos (für Spulen)
+        self._seek_req: float | None = None
+        self._seek_target: float = 0.0
+        self._seek_base: float = 0.0
         self._remuxing = False
         self.proc: asyncio.subprocess.Process | None = None
         self.proc_stderr_task: asyncio.Task | None = None
@@ -924,6 +932,29 @@ class StreamWorker:
                 self.name,
             )
 
+    def request_seek(self, position: float) -> tuple[bool, str, float]:
+        """Innerhalb des aktuellen Videos spulen (Publisher/Stream bleibt verbunden)."""
+        if self.kind != "mix":
+            return False, "Spulen nur im Mix-Kanal möglich.", 0.0
+        if self._switching or self._switch_pending or self._seek_req is not None:
+            return False, "Gerade läuft ein Wechsel.", 0.0
+        if self.repeat_enabled or self._repeat_synced or self._repeat_template is not None:
+            return False, "Wiederholen ist aktiv.", 0.0
+        seg = self._writing_seg
+        src = self._video_src or seg
+        if seg is None or src is None or seg.info.get("system") or src.info.get("system"):
+            return False, "Kein Video aktiv.", 0.0
+        try:
+            dur = float(src.info.get("duration") or src.duration or 0.0)
+            target = max(0.0, min(max(0.1, dur - 0.3), float(position)))
+        except Exception:
+            return False, "Ungültige Position.", 0.0
+        if dur <= 1.0:
+            return False, "Video zu kurz.", 0.0
+        self._seek_req = target
+        log.info("[%s] Spulen angefordert: %s", self.name, fmt_duration(target))
+        return True, "", target
+
     def can_repeat(self) -> bool:
         if self.kind != "mix":
             return False
@@ -1006,6 +1037,10 @@ class StreamWorker:
         if self.filler_task is not None and not self.filler_task.done() and self.filler_task is not asyncio.current_task():
             self.filler_task.cancel()
         self._writing_seg = None
+        self._video_src = None
+        self._seek_req = None
+        self._seek_target = 0.0
+        self._seek_base = 0.0
         while not self.queue.empty():
             with contextlib.suppress(Exception):
                 seg = self.queue.get_nowait()
@@ -1146,15 +1181,49 @@ class StreamWorker:
             self.state["status"] = "playing"
             if not info.get("system"):
                 self.state["played_count"] += 1
+            if seg.uid and not info.get("system") and not info.get("repeat_copy"):
+                if self._video_src is None or self._video_src.uid != seg.uid:
+                    self._video_src = seg
             self._writing_seg = seg
             aborted = False
+            seeked = False
             try:
                 ok = await self._send_file(seg.ts_path, allow_switch_abort=True)
             except SegmentSwitchAborted:
                 aborted = True
                 ok = False
+            except SegmentSeekAborted:
+                seeked = True
+                ok = False
             finally:
                 self._writing_seg = None
+            if seeked:
+                # Aktuelles Video an der gewünschten Stelle fortsetzen (gleiche Quelle).
+                target = float(self._seek_req if self._seek_req is not None else 0.0)
+                self._seek_req = None
+                elapsed = max(0.0, time.time() - float(info.get("started_at") or time.time()))
+                base = seg.info.get("offset")
+                if base is None:
+                    base = max(0.0, seg.next_offset - seg.duration)
+                new_offset = float(base) + elapsed + GAP
+                self.next_offset = new_offset
+                self._last_end_offset = new_offset
+                self._seek_target = target
+                self._seek_base = new_offset
+                src = self._video_src
+                if src is not None and Path(seg.ts_path) != Path(src.ts_path):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(seg.ts_path)
+                self.state["current"] = None
+                self.state["position"] = None
+                self._switch_mode = "seek"
+                self._switch_target = None
+                self._jump_uid = None
+                self._switch_pending = False
+                self._switching = True
+                self._switch_ack.clear()
+                self.skip_event.set()
+                continue
             if aborted:
                 # Aktuelles Video mittendrin beenden und die Zeitachse dort fortsetzen,
                 # wo der Publisher aufgehört hat – die RTSP-Verbindung bleibt bestehen.
@@ -1167,6 +1236,12 @@ class StreamWorker:
                 self._last_end_offset = new_offset
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(seg.ts_path)
+                src = self._video_src
+                if src is not None and Path(src.ts_path) != Path(seg.ts_path):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(src.ts_path)
+                self._video_src = None
+                self._seek_req = None
                 if seg.uid:
                     self.held.discard(seg.uid)
                     self.scheduler.release(seg.uid)
@@ -1186,6 +1261,13 @@ class StreamWorker:
             else:
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(seg.ts_path)
+            src = self._video_src
+            if src is not None:
+                if Path(src.ts_path) != Path(seg.ts_path):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(src.ts_path)
+                self._video_src = None
+            self._seek_req = None
             if not ok:
                 if self.stop_event.is_set():
                     break
@@ -1221,6 +1303,8 @@ class StreamWorker:
                         return False
                     if allow_switch_abort and self.skip_event.is_set():
                         raise SegmentSwitchAborted()
+                    if self._seek_req is not None:
+                        raise SegmentSeekAborted()
                     chunk = fh.read(CHUNK)
                     if not chunk:
                         break
@@ -1243,6 +1327,72 @@ class StreamWorker:
         for _, site_id, count in sorted(snaps, key=lambda x: x[0], reverse=True):
             self.mix_site_id = site_id
             self.mix_videos_on_site = count
+
+    async def _build_seek_clip(self, src: Segment, target: float, new_offset: float) -> Segment | None:
+        """Teil des laufenden Videos ab `target` Sekunden als neues Segment bauen (Bild/Ton Copy)."""
+        src_path = Path(src.ts_path)
+        if not src_path.is_file():
+            return None
+        out_dir = self.cache_dir / "seg"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / f"seek-{time.time_ns()}.ts"
+        cmd = [
+            FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-ss", f"{max(0.0, float(target)):.3f}",
+            "-i", str(src_path),
+            "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+            "-output_ts_offset", f"{new_offset:.3f}", "-muxdelay", "0", "-muxpreload", "0",
+            "-f", "mpegts", str(out),
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            try:
+                _, err = await asyncio.wait_for(proc.communicate(), timeout=120.0)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(FileNotFoundError):
+                    out.unlink()
+                raise RuntimeError("Spulen: Zeitüberschreitung")
+            if proc.returncode != 0 or not out.exists() or out.stat().st_size < 1024:
+                tail = err.decode("utf-8", "replace").strip().splitlines()[-3:]
+                with contextlib.suppress(FileNotFoundError):
+                    out.unlink()
+                raise RuntimeError("Spulen fehlgeschlagen: " + (" | ".join(tail) or "unbekannt"))
+        except asyncio.CancelledError:
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(BaseException):
+                    await proc.wait()
+            with contextlib.suppress(FileNotFoundError):
+                out.unlink()
+            raise
+        orig_dur = float(src.info.get("duration") or src.duration or 0.0)
+        clip_dur = max(0.0, orig_dur - float(target))
+        try:
+            probe = await self._ffprobe_json(out)
+            pd = float((probe.get("format") or {}).get("duration") or 0.0)
+            if pd > 0.05:
+                clip_dur = pd
+        except Exception:
+            pass
+        info = dict(src.info)
+        info.pop("started_at", None)
+        info.pop("position", None)
+        info.update({
+            "duration": round(orig_dur, 2),
+            "play_from": round(float(target), 2),
+            "offset": round(new_offset, 2),
+            "start_pts": round(new_offset, 2),
+            "size": out.stat().st_size,
+        })
+        return Segment(
+            uid=src.uid, info=info, ts_path=str(out),
+            duration=float(clip_dur), next_offset=new_offset + float(clip_dur) + GAP,
+        )
 
     async def _retime_segment(
         self, seg: Segment, new_offset: float,
@@ -1341,17 +1491,84 @@ class StreamWorker:
             except asyncio.QueueEmpty:
                 break
         base = self._last_end_offset
-        if mode == "jump":
-            # Playlist-Auswahl: Zielsegment (UID) als Nächstes übernehmen; weitere
-            # wartende Segmente danach erhalten eine fortlaufende neue Zeitachse.
-            target_uid = self._jump_uid
+        if mode == "seek":
+            src = self._video_src
+            seek_target = float(self._seek_target or 0.0)
+            running = base
+            new_segs: list[Segment] = []
+            if src is not None:
+                try:
+                    clip = await self._build_seek_clip(src, seek_target, running)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.warning("[%s] Spulen fehlgeschlagen (%s)", self.name, exc)
+                    clip = None
+                if clip is not None:
+                    new_segs.append(clip)
+                    running = clip.next_offset
+            for pos, qseg in enumerate(queued):
+                real = not qseg.info.get("system") and not qseg.info.get("repeat_copy")
+                if not real:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(qseg.ts_path)
+                    continue
+                try:
+                    retimed = await self._retime_segment(qseg, running)
+                except asyncio.CancelledError:
+                    self._drop_segment(qseg, remember_snap=False)
+                    for rest in queued[pos + 1:]:
+                        if not rest.info.get("system"):
+                            self._drop_segment(rest, remember_snap=False)
+                    for done in new_segs:
+                        self._drop_segment(done, remember_snap=False)
+                    raise
+                except Exception as exc:
+                    log.warning("[%s] Spulen: Folgevideo konnte nicht umgesetzt werden (%s)", self.name, exc)
+                    self._drop_segment(qseg, remember_snap=False)
+                    continue
+                new_segs.append(retimed)
+                running = retimed.next_offset
+            self._restore_snapshots(self._drop_snaps)
+            self._drop_snaps = []
+            self.pending_infos.clear()
+            old_max = self.queue._maxsize
+            self.queue._maxsize = max(old_max, len(new_segs))
+            for sseg in new_segs:
+                self.queue.put_nowait(sseg)
+                self.pending_infos.append(dict(sseg.info))
+            self.queue._maxsize = old_max
+            self.next_offset = new_segs[-1].next_offset if new_segs else base
+            self._switch_mode = None
+            self._switch_target = None
+            self._jump_uid = None
+            self._switch_pending = False
+            self.skip_event.clear()
+            self._switch_ack.clear()
+            self._switching = False
+            self._switch_req_event.clear()
+            self._seek_target = 0.0
+            self._seek_base = 0.0
+            if self.manager is not None:
+                self.manager.preloader.kick()
+            log.info(
+                "[%s] Gespult: %s%s",
+                self.name, fmt_duration(seek_target),
+                "" if new_segs else " (Segment konnte nicht erzeugt werden)",
+            )
+            return
+        if mode in ("jump", "video"):
+            # Nächstes Video / Playlist-Auswahl: Zielsegment als Nächstes übernehmen;
+            # weitere wartende Segmente danach bleiben erhalten und bekommen eine
+            # fortlaufende neue Zeitachse (nichts wird dazwischen neu eingeschoben).
+            target_uid = self._jump_uid if mode == "jump" else None
             keep: Segment | None = None
             after: list[Segment] = []
             found = False
             for qseg in queued:
                 real = not qseg.info.get("system") and not qseg.info.get("repeat_copy")
                 if not found:
-                    if real and qseg.uid == target_uid:
+                    if real and (mode == "video" or qseg.uid == target_uid):
                         keep = qseg
                         found = True
                     elif real:
@@ -1430,10 +1647,13 @@ class StreamWorker:
             if self.manager is not None:
                 self.manager.preloader.kick()
             title = str(new_segs[0].info.get("title") or "") if new_segs else ""
-            log.info(
-                "[%s] Playlist-Auswahl ohne Stream-Neustart%s",
-                self.name, f": {title[:70]}" if title else "",
-            )
+            if mode == "jump":
+                log.info(
+                    "[%s] Playlist-Auswahl ohne Stream-Neustart%s",
+                    self.name, f": {title[:70]}" if title else "",
+                )
+            else:
+                log.info("[%s] Nächstes Video ohne Stream-Neustart", self.name)
             return
         keep: Segment | None = None
         # Für Video- und Seitenwechsel gilt: das älteste wartende echte Video ist das
@@ -2884,7 +3104,8 @@ class StreamWorker:
         if cur:
             cur = dict(cur)
             elapsed = max(0.0, time.time() - float(cur.get("started_at") or time.time()))
-            cur["position"] = round(min(elapsed, float(cur.get("duration") or 0.0)), 2)
+            play_from = max(0.0, float(cur.get("play_from") or 0.0))
+            cur["position"] = round(min(play_from + elapsed, float(cur.get("duration") or 0.0)), 2)
             st["current"] = cur
         st["pending"] = [dict(x) for x in list(self.pending_infos)[:3]]
         pf = st.get("prefetch")
@@ -4348,6 +4569,16 @@ class WorkerManager:
             res["skipped"] = skipped
             res["skipped_count"] = len(skipped)
             return res
+
+    async def seek_current(self, position: float) -> dict[str, Any]:
+        async with self._lock:
+            worker = self.workers.get(MIX_STREAM)
+            if worker is None or not worker.is_running():
+                return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
+            ok, detail, target = worker.request_seek(position)
+            if not ok:
+                return {"ok": False, "detail": detail}
+            return {"ok": True, "position": target}
 
     async def play_upcoming(self, uid: str) -> dict[str, Any]:
         """Ein fertig bearbeitetes Video aus der Playlist als Nächstes abspielen."""

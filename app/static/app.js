@@ -19,6 +19,7 @@
       mix_rotation: 'Rotation',
       mix_next: 'Nächstes',
       mix_playlist: 'Playlist',
+      mix_seek_title: 'Klicken, ziehen oder Pfeiltasten zum Spulen',
       pl_play_title: 'Dieses Video als Nächstes abspielen',
       toast_play_selected: 'Spiele „{title}“ als Nächstes.',
       mix_up_next: 'Danach',
@@ -267,6 +268,7 @@
       mix_rotation: 'Rotation',
       mix_next: 'Next',
       mix_playlist: 'Playlist',
+      mix_seek_title: 'Click, drag, or use arrow keys to seek',
       pl_play_title: 'Play this video next',
       toast_play_selected: 'Playing “{title}” next.',
       mix_up_next: 'Up next',
@@ -606,6 +608,8 @@
     logLevel: 'INFO',
     logsSig: '',
     mixPos: null,
+    seekDrag: null,
+    seekBusy: false,
     offline: false,
   };
 
@@ -834,6 +838,10 @@
     const badgeEl = $('#mix-site-badge');
     const metaEl = $('#mix-meta');
     const bar = $('#mix-progress-bar');
+    const trackEl = $('#mix-progress-track');
+    const knobEl = $('#mix-progress-knob');
+    const thumbWrap = $('#mix-thumb-wrap');
+    const thumbImg = $('#mix-thumb');
     const posEl = $('#mix-position');
     const durEl = $('#mix-duration');
     const detailEl = $('#mix-detail');
@@ -842,6 +850,21 @@
     if (cur) {
       titleEl.textContent = cur.title || '–';
       titleEl.classList.toggle('loading', !!cur.system);
+      if (thumbWrap && thumbImg) {
+        const showThumb = !cur.system && cur.has_thumb && cur.uid;
+        thumbWrap.classList.toggle('hidden', !showThumb);
+        if (showThumb) {
+          const src = '/api/thumb?uid=' + encodeURIComponent(cur.uid);
+          if (thumbImg.dataset.src !== src) {
+            thumbImg.dataset.src = src;
+            thumbImg.style.display = '';
+            thumbImg.src = src;
+          }
+        } else {
+          thumbImg.dataset.src = '';
+          thumbImg.removeAttribute('src');
+        }
+      }
       if (cur.system || !cur.site_name) {
         badgeEl.classList.add('hidden');
       } else {
@@ -863,8 +886,27 @@
       } else {
         S.mixPos = { key: cur.title + '|' + cur.started_at, posBase: pos, perfBase: performance.now(), dur };
       }
-      bar.style.width = (dur > 0 ? Math.min(100, (pos / dur) * 100) : 0) + '%';
-      posEl.textContent = fmtDur(pos);
+      const pct = dur > 0 ? Math.min(100, (pos / dur) * 100) : 0;
+      const canSeek = !cur.system && dur > 1 && enabled !== false && mixRunning && !mt.repeat;
+      if (trackEl) {
+        trackEl.classList.toggle('interactive', !!canSeek);
+        trackEl.setAttribute('aria-valuemax', String(Math.round(dur)));
+        trackEl.setAttribute('aria-valuenow', String(Math.round(pos)));
+        if (canSeek) {
+          trackEl.setAttribute('tabindex', '0');
+          trackEl.setAttribute('aria-label', t('mix_seek_title'));
+          trackEl.title = t('mix_seek_title');
+        } else {
+          trackEl.removeAttribute('tabindex');
+          trackEl.removeAttribute('aria-label');
+          trackEl.removeAttribute('title');
+        }
+      }
+      if (!S.seekDrag) {
+        bar.style.width = pct + '%';
+        posEl.textContent = fmtDur(pos);
+        if (knobEl) knobEl.style.left = pct + '%';
+      }
       durEl.textContent = fmtDur(dur);
       detailEl.innerHTML = cur.system && mt.detail
         ? phaseIcon(stepPhase(mt.detail)) + `<span>${esc(trBackend(mt.detail))}</span>`
@@ -872,6 +914,15 @@
       detailEl.classList.remove('error');
     } else {
       S.mixPos = null;
+      if (thumbWrap) thumbWrap.classList.add('hidden');
+      if (thumbImg) { thumbImg.dataset.src = ''; thumbImg.removeAttribute('src'); }
+      if (trackEl) {
+        trackEl.classList.remove('interactive');
+        trackEl.removeAttribute('tabindex');
+        trackEl.removeAttribute('aria-label');
+        trackEl.removeAttribute('title');
+      }
+      if (knobEl) knobEl.style.left = '0%';
       const pf = mt.prefetch;
       badgeEl.classList.add('hidden');
       metaEl.textContent = '';
@@ -1004,8 +1055,51 @@
     }
   }
 
+  function mixSeekVisual(ratio, pos) {
+    const pct = Math.max(0, Math.min(100, (ratio || 0) * 100));
+    const bar = $('#mix-progress-bar');
+    if (bar) bar.style.width = pct + '%';
+    const knob = $('#mix-progress-knob');
+    if (knob) knob.style.left = pct + '%';
+    const posEl = $('#mix-position');
+    if (posEl && pos !== undefined) posEl.textContent = fmtDur(pos);
+    const track = $('#mix-progress-track');
+    if (track && pos !== undefined) track.setAttribute('aria-valuenow', String(Math.round(pos)));
+  }
+
+  function mixSeekDuration() {
+    if (S.mixPos && Number(S.mixPos.dur) > 0) return Number(S.mixPos.dur);
+    const cur = S.status && S.status.mix && S.status.mix.current;
+    return cur ? Number(cur.duration) || 0 : 0;
+  }
+
+  async function submitMixSeek(position) {
+    const dur = mixSeekDuration();
+    if (!(dur > 1) || S.seekBusy) return;
+    const target = Math.max(0, Math.min(Math.max(0, dur - 0.2), position));
+    S.seekBusy = true;
+    if (S.mixPos) { S.mixPos.posBase = target; S.mixPos.perfBase = performance.now(); }
+    mixSeekVisual(target / dur, target);
+    try {
+      const res = await api('/api/mix/seek', { method: 'POST', body: JSON.stringify({ position: target }) });
+      const actual = Number(res.position);
+      if (Number.isFinite(actual) && S.mixPos && S.mixPos.dur > 0) {
+        S.mixPos.posBase = actual;
+        S.mixPos.perfBase = performance.now();
+        mixSeekVisual(actual / S.mixPos.dur, actual);
+      }
+      await refreshStatus();
+    } catch (err) {
+      toast(err.message, true);
+      await refreshStatus();
+    } finally {
+      S.seekBusy = false;
+    }
+  }
+
   function tickMixProgress() {
     if (!S.mixPos || !S.status || !S.status.mix || !S.status.mix.current) return;
+    if (S.seekDrag) return;
     const base = S.mixPos;
     const dur = Number(base.dur) || 0;
     const pos = Math.min(dur || 0, base.posBase + (performance.now() - base.perfBase) / 1000);
@@ -1014,6 +1108,10 @@
     if (bar) bar.style.width = pct + '%';
     const posEl = $('#mix-position');
     if (posEl) posEl.textContent = fmtDur(pos);
+    const knob = $('#mix-progress-knob');
+    if (knob) knob.style.left = pct + '%';
+    const track = $('#mix-progress-track');
+    if (track) track.setAttribute('aria-valuenow', String(Math.round(pos)));
   }
 
   // ------------------------------------------------------------------ Seiten-Liste
@@ -1840,6 +1938,57 @@
         toast(t('toast_play_selected', { title: String(res.title || '').slice(0, 60) }));
         await refreshStatus();
       } catch (err) { toast(err.message, true); }
+    }
+    const seekTrack = $('#mix-progress-track');
+    if (seekTrack) {
+      const ratioAt = (e) => {
+        const rect = seekTrack.getBoundingClientRect();
+        return Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      };
+      seekTrack.addEventListener('pointerdown', (e) => {
+        if (!seekTrack.classList.contains('interactive') || S.seekBusy) return;
+        const dur = mixSeekDuration();
+        if (!(dur > 1)) return;
+        e.preventDefault();
+        const ratio = ratioAt(e);
+        S.seekDrag = { pointerId: e.pointerId, duration: dur, ratio };
+        seekTrack.classList.add('dragging');
+        try { seekTrack.setPointerCapture(e.pointerId); } catch (_) {}
+        mixSeekVisual(ratio, ratio * dur);
+      });
+      seekTrack.addEventListener('pointermove', (e) => {
+        if (!S.seekDrag) return;
+        const ratio = ratioAt(e);
+        S.seekDrag.ratio = ratio;
+        mixSeekVisual(ratio, ratio * S.seekDrag.duration);
+      });
+      const endSeekDrag = (e) => {
+        if (!S.seekDrag) return;
+        const drag = S.seekDrag;
+        S.seekDrag = null;
+        seekTrack.classList.remove('dragging');
+        try { seekTrack.releasePointerCapture(drag.pointerId); } catch (_) {}
+        if (e.type === 'pointercancel') return;
+        submitMixSeek(drag.ratio * drag.duration);
+      };
+      seekTrack.addEventListener('pointerup', endSeekDrag);
+      seekTrack.addEventListener('pointercancel', endSeekDrag);
+      seekTrack.addEventListener('keydown', (e) => {
+        if (!seekTrack.classList.contains('interactive') || S.seekBusy) return;
+        const dur = mixSeekDuration();
+        if (!(dur > 1)) return;
+        const base = S.mixPos;
+        const curPos = base ? Math.min(dur, base.posBase + (performance.now() - base.perfBase) / 1000) : 0;
+        const step = e.shiftKey ? 30 : 10;
+        let next = null;
+        if (e.key === 'ArrowLeft') next = curPos - step;
+        else if (e.key === 'ArrowRight') next = curPos + step;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = dur - 0.5;
+        if (next === null) return;
+        e.preventDefault();
+        submitMixSeek(next);
+      });
     }
     $('#mix-playlist').addEventListener('click', (e) => {
       const item = e.target.closest('.pl-item.is-selectable');
