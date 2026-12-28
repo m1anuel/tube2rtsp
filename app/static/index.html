@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=39">
+  <link rel="stylesheet" href="/static/style.css?v=40">
 </head>
 <body>
   <header class="topbar">
@@ -135,7 +135,13 @@
         <h2 data-i18n="sites_title">Seiten</h2>
         <p class="sub" data-i18n="sites_sub">Reihenfolge = Rotation im Mix. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream (startet bei RTSP-Zugriff).</p>
       </div>
-      <button id="btn-add-site" class="btn btn-primary" type="button" data-i18n="btn_add_site">+ Seite hinzufügen</button>
+      <div class="section-actions">
+        <button id="btn-toggle-sites" class="btn btn-toggle-section" type="button" aria-expanded="true" aria-controls="sites-list" title="Einklappen">
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          <span id="btn-toggle-sites-label">Einklappen</span>
+        </button>
+        <button id="btn-add-site" class="btn btn-primary" type="button" data-i18n="btn_add_site">+ Seite hinzufügen</button>
+      </div>
     </section>
     <div id="sites-list" class="sites-grid">
       <div class="card placeholder" data-i18n="sites_loading">Lade Seiten …</div>
@@ -225,6 +231,10 @@
             <option value="DEBUG">DEBUG</option>
           </select>
           <button id="btn-logs-refresh" class="btn btn-small" type="button" data-i18n="btn_logs_refresh">Aktualisieren</button>
+          <button id="btn-toggle-logs" class="btn btn-small btn-toggle-section" type="button" aria-expanded="true" aria-controls="logs-view" title="Einklappen">
+            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            <span id="btn-toggle-logs-label">Einklappen</span>
+          </button>
         </div>
       </div>
       <pre id="logs-view" class="logs-view" data-i18n="logs_loading">Lade Logs …</pre>
@@ -255,6 +265,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=49"></script>
+  <script src="/static/app.js?v=50"></script>
 </body>
 </html>

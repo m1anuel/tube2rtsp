@@ -36,6 +36,10 @@
       sites_title: 'Seiten',
       sites_sub: 'Reihenfolge = Rotation im Mix. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream (startet bei RTSP-Zugriff).',
       btn_add_site: '+ Seite hinzufügen',
+      sites_collapse: 'Einklappen',
+      sites_expand: 'Ausklappen',
+      logs_collapse: 'Einklappen',
+      logs_expand: 'Ausklappen',
       sites_loading: 'Lade Seiten …',
       settings_eyebrow: 'Einstellungen',
       settings_title: 'Wiedergabe & Playlist',
@@ -303,6 +307,10 @@
       sites_title: 'Sites',
       sites_sub: 'Order = rotation in the mix. Every enabled site also gets its own on-demand stream (starts on RTSP access).',
       btn_add_site: '+ Add site',
+      sites_collapse: 'Collapse',
+      sites_expand: 'Expand',
+      logs_collapse: 'Collapse',
+      logs_expand: 'Expand',
       sites_loading: 'Loading sites …',
       settings_eyebrow: 'Settings',
       settings_title: 'Playback & playlist',
@@ -646,6 +654,8 @@
     mixPos: null,
     seekDrag: null,
     seekBusy: false,
+    sitesCollapsed: false,
+    logsCollapsed: false,
     offline: false,
   };
 
@@ -760,6 +770,42 @@
     while (performance.now() - t0 < durationMs) {
       await new Promise((r) => setTimeout(r, stepMs));
       await refreshStatus();
+    }
+  }
+
+  function updateSitesToggle(persist = false) {
+    const list = $('#sites-list');
+    const btn = $('#btn-toggle-sites');
+    if (!list || !btn) return;
+    const collapsed = !!S.sitesCollapsed;
+    list.classList.toggle('hidden', collapsed);
+    btn.classList.toggle('collapsed', collapsed);
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    const label = collapsed ? t('sites_expand') : t('sites_collapse');
+    const lbl = $('#btn-toggle-sites-label');
+    if (lbl) lbl.textContent = label;
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    if (persist) {
+      try { localStorage.setItem('tube2rtsp_sites_collapsed', collapsed ? '1' : '0'); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function updateLogsToggle(persist = false) {
+    const view = $('#logs-view');
+    const btn = $('#btn-toggle-logs');
+    if (!view || !btn) return;
+    const collapsed = !!S.logsCollapsed;
+    view.classList.toggle('hidden', collapsed);
+    btn.classList.toggle('collapsed', collapsed);
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    const label = collapsed ? t('logs_expand') : t('logs_collapse');
+    const lbl = $('#btn-toggle-logs-label');
+    if (lbl) lbl.textContent = label;
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    if (persist) {
+      try { localStorage.setItem('tube2rtsp_logs_collapsed', collapsed ? '1' : '0'); } catch (e) { /* ignore */ }
     }
   }
 
@@ -1983,6 +2029,15 @@
 
   // ------------------------------------------------------------------ Verdrahtung
   function wire() {
+    $('#btn-toggle-sites').addEventListener('click', () => {
+      S.sitesCollapsed = !S.sitesCollapsed;
+      updateSitesToggle(true);
+    });
+    $('#btn-toggle-logs').addEventListener('click', () => {
+      S.logsCollapsed = !S.logsCollapsed;
+      updateLogsToggle(true);
+      if (!S.logsCollapsed) loadLogs(true);
+    });
     $('#btn-add-site').addEventListener('click', openAddModal);
     $('#sites-list').addEventListener('click', onSitesClick);
     $('#sites-list').addEventListener('change', onSitesChange);
@@ -2165,6 +2220,8 @@
     LANG = lang;
     try { localStorage.setItem(LANG_KEY, LANG); } catch (e) { /* ignore */ }
     applyStaticI18n();
+    updateSitesToggle(false);
+    updateLogsToggle(false);
     if (S.presets) {
       S.settingsPopulated = false;
       populateSettings();
@@ -2183,8 +2240,17 @@
   }
 
   async function init() {
+    try {
+      S.sitesCollapsed = localStorage.getItem('tube2rtsp_sites_collapsed') === '1';
+      S.logsCollapsed = localStorage.getItem('tube2rtsp_logs_collapsed') === '1';
+    } catch (e) {
+      S.sitesCollapsed = false;
+      S.logsCollapsed = false;
+    }
     wire();
     applyStaticI18n();
+    updateSitesToggle(false);
+    updateLogsToggle(false);
     try {
       S.presets = await api('/api/presets');
     } catch (e) {
@@ -2194,7 +2260,7 @@
     await loadLogs();
     setInterval(refreshStatus, 1000);
     setInterval(tickMixProgress, 250);
-    setInterval(() => { if (!document.hidden) loadLogs(true); }, 6000);
+    setInterval(() => { if (!document.hidden && !S.logsCollapsed) loadLogs(true); }, 6000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshStatus(); });
   }
 

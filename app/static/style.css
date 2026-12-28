@@ -432,6 +432,10 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 
 /* ------------------------------------------------------------------ Seiten */
 .section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-top: 8px; flex-wrap: wrap; }
+.section-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.btn-toggle-section { gap: 6px; color: var(--muted); }
+.btn-toggle-section .chev { width: 15px; height: 15px; display: block; transition: transform 0.18s ease; }
+.btn-toggle-section.collapsed .chev { transform: rotate(-90deg); }
 .section-head .sub { color: var(--muted); font-size: 0.85rem; margin-top: 4px; max-width: 680px; }
 .sites-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 18px; }
 .sites-grid .placeholder { grid-column: 1 / -1; text-align: center; color: var(--muted); padding: 34px; }
