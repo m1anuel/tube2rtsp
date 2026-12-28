@@ -25,6 +25,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "history_size": 150,          # so viele zuletzt gespielte Videos pro Seite überspringen
     "min_video_minutes": 0,       # Mindestdauer der verwendeten Videos in Minuten (0 = aus)
     "max_video_minutes": 0,       # Maximaldauer der verwendeten Videos in Minuten (0 = aus)
+    "audio_sync_seconds": 0.0,    # Tonversatz in Sekunden (-2.0 bis +2.0; + = Ton später)
     "reencode_fallback": True,    # unbekannte Codecs notfalls zu H.264 wandeln
     "mix_enabled": True,          # Mix-Kanal aktiv
     "mix_on_demand": True,        # Mix-Kanal nur bei Zugriff starten, ohne Zuschauer stoppen
@@ -72,6 +73,11 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     out["history_size"] = clamp_int(raw.get("history_size", 150), 0, 5000, 150)
     out["min_video_minutes"] = clamp_int(raw.get("min_video_minutes", 0), 0, 600, 0)
     out["max_video_minutes"] = clamp_int(raw.get("max_video_minutes", 0), 0, 600, 0)
+    try:
+        audio_sync = float(raw.get("audio_sync_seconds", 0.0) or 0.0)
+    except Exception:
+        audio_sync = 0.0
+    out["audio_sync_seconds"] = round(max(-2.0, min(2.0, audio_sync)), 1)
     if "reencode_fallback" in raw:
         out["reencode_fallback"] = bool(raw["reencode_fallback"])
     if "mix_enabled" in raw:

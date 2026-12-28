@@ -165,6 +165,11 @@
           <small data-i18n="set_max_help">Videos, die länger sind, werden bei der Auswahl übersprungen (0 = keine Maximaldauer).</small>
         </label>
         <label class="field">
+          <span data-i18n="set_audio_sync_label">Tonversatz (Sekunden)</span>
+          <input id="set-audio-sync" name="audio_sync_seconds" type="number" min="-2" max="2" step="0.1" value="0">
+          <small data-i18n="set_audio_sync_help">Verschiebt den Ton relativ zum Bild: positiv = Ton später, negativ = Ton früher (Bereich −2 bis +2; 0 = synchron).</small>
+        </label>
+        <label class="field">
           <span data-i18n="set_preload_label">Videos vorladen (gesamt)</span>
           <input id="set-preload-count" name="preload_count" type="number" min="0" max="20" step="1">
           <small data-i18n="set_preload_help">So viele kommende Videos werden insgesamt vorbereitet – bereits fertige Folgevideos in der Mix-Warteschlange zählen mit. Sind genug Videos da, wird nichts weiter nachgeladen (0 = aus).</small>
@@ -237,6 +242,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=34"></script>
+  <script src="/static/app.js?v=35"></script>
 </body>
 </html>

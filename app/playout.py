@@ -305,10 +305,34 @@ async def loudness_gain_db(name: str, media_path: Path, label: str = "") -> floa
     return gain
 
 
-def audio_norm_filters(gain_db: float) -> list[str]:
+def get_audio_sync_seconds(settings: dict[str, Any]) -> float:
+    """Tonversatz in Sekunden (-2.0 bis +2.0; positiv = Ton später)."""
+    try:
+        v = float(settings.get("audio_sync_seconds", 0.0) or 0.0)
+    except Exception:
+        return 0.0
+    return round(max(-2.0, min(2.0, v)), 1)
+
+
+def audio_norm_filters(
+    gain_db: float, sync_seconds: float = 0.0, duration: float = 0.0,
+) -> list[str]:
     filters = [f"volume={gain_db:.2f}dB"]
     if gain_db > 0.0:
         filters.append(f"alimiter=limit={LOUDNESS_LIMITER:.3f}:level=disabled:latency=true")
+    sync = float(sync_seconds or 0.0)
+    if duration and duration > 0:
+        max_shift = max(0.0, duration - 0.1)
+        sync = max(-max_shift, min(max_shift, sync))
+    if sync > 0.005:
+        # Ton später: Audio-Zeitstempel nach vorn schieben und am Videoende abschneiden.
+        filters.append(f"asetpts=PTS+{sync:.3f}/TB")
+        if duration and duration > 0:
+            filters.append(f"atrim=end={duration:.3f}")
+    elif sync < -0.005:
+        # Ton früher: Anfang des Audios abschneiden und Zeitstempel neu bei 0 beginnen.
+        filters.append(f"atrim=start={abs(sync):.3f}")
+        filters.append("asetpts=PTS-STARTPTS")
     return filters
 
 
@@ -1092,8 +1116,13 @@ class StreamWorker:
         self, seg: Segment, new_offset: float,
         keep_src: bool = False, info_extra: dict[str, Any] | None = None,
         new_uid: str | None = None, out_dir: Path | None = None,
+        audio_sync: float = 0.0, audio_sync_duration: float = 0.0,
     ) -> Segment:
-        """Bereits remuxtes Segment per Copy-Remux auf die neue Zeitachse setzen."""
+        """Bereits remuxtes Segment auf die neue Zeitachse setzen.
+
+        Ohne Tonversatz per Copy-Remux; bei Tonversatz wird nur die Tonspur neu
+        kodiert (Bild bleibt Copy), damit der Versatz ohne Neuladen wirkt.
+        """
         src = Path(seg.ts_path)
         target_dir = out_dir or src.parent
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -1101,7 +1130,17 @@ class StreamWorker:
         cmd = [
             FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             "-i", str(src),
-            "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+            "-map", "0:v:0", "-map", "0:a:0?",
+        ]
+        if abs(audio_sync) > 0.005:
+            cmd += [
+                "-c:v", "copy",
+                "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                "-af", ",".join(audio_norm_filters(0.0, audio_sync, audio_sync_duration)),
+            ]
+        else:
+            cmd += ["-c", "copy"]
+        cmd += [
             "-output_ts_offset", f"{new_offset:.3f}", "-muxdelay", "0", "-muxpreload", "0",
             "-f", "mpegts", str(out),
         ]
@@ -1786,6 +1825,11 @@ class StreamWorker:
         except Exception:
             dur = 0.0
         resolved = entry.resolved or ResolvedStream(mode="http", url=item.url, label="Vorrat")
+        sync_seconds = get_audio_sync_seconds(self.store.settings) if astreams else 0.0
+        try:
+            sync_duration = float(vstream.get("duration") or dur or 0.0)
+        except Exception:
+            sync_duration = float(dur or 0.0)
         out_dir = self.cache_dir / "seg"
         out_dir.mkdir(parents=True, exist_ok=True)
         self._remuxing = True
@@ -1798,6 +1842,7 @@ class StreamWorker:
                 "vcodec": str(vstream.get("codec_name") or "").lower(),
                 "acodec": str(astreams[0].get("codec_name") or "").lower() if astreams else "",
                 "audio_copied": False, "loudness_gain_db": entry.loudness_gain_db,
+                "audio_sync_seconds": sync_seconds,
                 "reencoded": False, "label": resolved.label,
                 "size": src.stat().st_size, "offset": round(offset, 2),
                 "start_pts": round(offset, 2), "system": False,
@@ -1806,7 +1851,10 @@ class StreamWorker:
                 uid=item.uid, info=info, ts_path=str(src),
                 duration=float(dur), next_offset=offset + float(dur) + GAP,
             )
-            seg = await self._retime_segment(pseudo, offset, keep_src=True, out_dir=out_dir)
+            seg = await self._retime_segment(
+                pseudo, offset, keep_src=True, out_dir=out_dir,
+                audio_sync=sync_seconds, audio_sync_duration=sync_duration,
+            )
             self.next_offset = seg.next_offset
         finally:
             self._remuxing = False
@@ -2472,6 +2520,11 @@ class StreamWorker:
         # ins Segment schreiben. Der Publisher kodiert den Ton ohnehin noch einmal.
         copy_audio = False
         loudness_gain_db = 0.0
+        sync_seconds = get_audio_sync_seconds(self.store.settings) if astreams else 0.0
+        try:
+            sync_duration = float(vstream.get("duration") or src_duration or 0.0)
+        except Exception:
+            sync_duration = src_duration
         if astreams:
             loudness_gain_db = await self._loudness_gain_db(media_path, item.title[:50])
 
@@ -2495,7 +2548,7 @@ class StreamWorker:
             if astreams:
                 cmd += [
                     "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                    "-af", ",".join(audio_norm_filters(loudness_gain_db)),
+                    "-af", ",".join(audio_norm_filters(loudness_gain_db, sync_seconds, sync_duration)),
                 ]
             else:
                 cmd += ["-an"]
@@ -2554,6 +2607,7 @@ class StreamWorker:
                 "acodec": acodec,
                 "audio_copied": copy_audio,
                 "loudness_gain_db": loudness_gain_db,
+                "audio_sync_seconds": sync_seconds,
                 "reencoded": reencoded,
                 "label": resolved.label,
                 "size": seg_path.stat().st_size,
@@ -3044,6 +3098,8 @@ class PreloadManager:
                         "-c:v", "copy",
                     ]
                     if astreams:
+                        # Tonversatz (audio_sync_seconds) wird erst beim Abspiel-Remux angewendet,
+                        # damit Einstellungsänderungen ohne erneutes Vorladen wirken.
                         cmd += [
                             "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k",
                             "-ar", "48000", "-ac", "2",

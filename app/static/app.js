@@ -36,6 +36,8 @@
       set_min_help: 'Videos, die kürzer sind, werden bei der Auswahl übersprungen (0 = keine Mindestdauer).',
       set_max_label: 'Maximaldauer der Videos (Minuten)',
       set_max_help: 'Videos, die länger sind, werden bei der Auswahl übersprungen (0 = keine Maximaldauer).',
+      set_audio_sync_label: 'Tonversatz (Sekunden)',
+      set_audio_sync_help: 'Verschiebt den Ton relativ zum Bild: positiv = Ton später, negativ = Ton früher (Bereich −2 bis +2; 0 = synchron).',
       set_preload_label: 'Videos vorladen (gesamt)',
       set_preload_help: 'So viele kommende Videos werden insgesamt vorbereitet – bereits fertige Folgevideos in der Mix-Warteschlange zählen mit. Sind genug Videos da, wird nichts weiter nachgeladen (0 = aus).',
       set_download_limit_label: 'Download-Geschwindigkeit max. (Mbit/s)',
@@ -279,6 +281,8 @@
       set_min_help: 'Videos shorter than this are skipped during selection (0 = no minimum).',
       set_max_label: 'Maximum video duration (minutes)',
       set_max_help: 'Videos longer than this are skipped during selection (0 = no maximum).',
+      set_audio_sync_label: 'Audio offset (seconds)',
+      set_audio_sync_help: 'Shifts audio relative to video: positive = audio later, negative = audio earlier (range −2 to +2; 0 = in sync).',
       set_preload_label: 'Videos to preload (total)',
       set_preload_help: 'Total number of upcoming videos prepared in advance; already finished videos in the mix queue count toward this total. Nothing extra is downloaded once enough videos are ready (0 = off).',
       set_download_limit_label: 'Max download speed (Mbit/s)',
@@ -1272,6 +1276,7 @@
     $('#set-history').value = settings.history_size ?? 150;
     $('#set-min-duration').value = settings.min_video_minutes ?? 0;
     $('#set-max-duration').value = settings.max_video_minutes ?? 0;
+    $('#set-audio-sync').value = settings.audio_sync_seconds ?? 0;
     $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
     $('#set-ondemand-min').value = settings.ondemand_minutes ?? 5;
@@ -1290,6 +1295,7 @@
       history_size: parseInt($('#set-history').value, 10) || 0,
       min_video_minutes: Math.max(0, Math.min(600, parseInt($('#set-min-duration').value, 10) || 0)),
       max_video_minutes: Math.max(0, Math.min(600, parseInt($('#set-max-duration').value, 10) || 0)),
+      audio_sync_seconds: Math.max(-2, Math.min(2, Math.round((parseFloat($('#set-audio-sync').value) || 0) * 10) / 10)),
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
       ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-ondemand-min').value, 10) || 5) / 5) * 5)),
