@@ -3415,23 +3415,8 @@ class WorkerManager:
         self._last_config_paths = set(desired)
         self._deferred_path_cfgs.clear()
 
-    async def apply_mix_mode(self) -> None:
-        """MediaMTX-Mix-Pfad an den On-Demand-Schalter anpassen."""
-        async with self._lock:
-            await self.mtx.add_or_patch_path(MIX_STREAM, self._mix_path_cfg())
-            if self.store.settings.get("mix_on_demand", True):
-                # Im On-Demand-Modus läuft der Mix nur bei Zugriff: laufenden Worker stoppen.
-                await self._stop_locked(self.workers.get(MIX_STREAM))
-                self._next_start.pop(MIX_STREAM, None)
-                self.preloader.kick()
-        self.kick()
-
-    async def apply_ondemand_configs(self) -> None:
-        """On-Demand-Nachlauf ändern, ohne laufende Streams zu unterbrechen.
-
-        Idle Pfade werden sofort gepatcht; aktive Pfade (Publisher/Reader) erst nach
-        dem Stoppen, damit MediaMTX die Verbindung nicht neu aufbaut.
-        """
+    async def _active_paths(self) -> set[str]:
+        """Pfade mit laufendem Publisher oder Zuschauern (Konfiguration darf nicht gepatcht werden)."""
         snap = await self.mtx.paths_snapshot()
         active: set[str] = set()
         for name, info in snap.items():
@@ -3440,6 +3425,59 @@ class WorkerManager:
         for name, worker in self.workers.items():
             if worker.is_running():
                 active.add(name)
+        return active
+
+    async def apply_mix_mode(self) -> None:
+        """Mix-Pfad an den On-Demand-Schalter anpassen, ohne laufende Streams zu unterbrechen.
+
+        Aktive Pfade werden erst nach dem Streamende gepatcht. Beim Wechsel auf
+        On-Demand bleibt ein laufender Mix verbunden; erst der Nachlauf ohne
+        Zuschauer stoppt ihn.
+        """
+        on_demand = bool(self.store.settings.get("mix_on_demand", True))
+        async with self._lock:
+            active = await self._active_paths()
+            cfg = self._mix_path_cfg()
+            if MIX_STREAM in active:
+                self._deferred_path_cfgs[MIX_STREAM] = cfg
+                log.info("[mix] Modus geändert – aktiver Stream läuft weiter (Pfadkonfiguration wird nach dem Stopp übernommen)")
+            else:
+                await self.mtx.add_or_patch_path(MIX_STREAM, cfg)
+                self._deferred_path_cfgs.pop(MIX_STREAM, None)
+            worker = self.workers.get(MIX_STREAM)
+            if on_demand:
+                if worker is not None and worker.is_running():
+                    # Laufenden Mix nicht trennen: Überwachung übernimmt den Nachlauf.
+                    worker.on_demand = True
+                    if self._mix_idle_since is None:
+                        self._mix_idle_since = time.monotonic()
+                    if self._mix_idle_task is None or self._mix_idle_task.done():
+                        self._mix_idle_task = asyncio.create_task(
+                            self._mix_idle_watch(), name="mix-idle-watch",
+                        )
+                else:
+                    self._next_start.pop(MIX_STREAM, None)
+                    self.preloader.kick()
+            else:
+                if self._mix_idle_task is not None and not self._mix_idle_task.done():
+                    self._mix_idle_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await self._mix_idle_task
+                    self._mix_idle_task = None
+                self._mix_idle_since = None
+                if worker is not None and worker.is_running():
+                    worker.on_demand = False
+                elif self.store.settings.get("mix_enabled", True):
+                    self._next_start.pop(MIX_STREAM, None)
+        self.kick()
+
+    async def apply_ondemand_configs(self) -> None:
+        """On-Demand-Nachlauf ändern, ohne laufende Streams zu unterbrechen.
+
+        Idle Pfade werden sofort gepatcht; aktive Pfade (Publisher/Reader) erst nach
+        dem Stoppen, damit MediaMTX die Verbindung nicht neu aufbaut.
+        """
+        active = await self._active_paths()
         mix_cfg = self._mix_path_cfg()
         if MIX_STREAM in active:
             self._deferred_path_cfgs[MIX_STREAM] = mix_cfg
@@ -3459,6 +3497,9 @@ class WorkerManager:
     async def _flush_deferred_cfg(self, name: str) -> None:
         cfg = self._deferred_path_cfgs.get(name)
         if cfg is None:
+            return
+        worker = self.workers.get(name)
+        if worker is not None and worker.is_running():
             return
         info = await self.mtx.path_info(name)
         if info is not None:
@@ -3491,7 +3532,13 @@ class WorkerManager:
             if restart_worker:
                 await self._stop_locked(self.workers.get(new_path))
             if site.get("enabled", True):
-                await self.mtx.add_or_patch_path(new_path, self._ondemand_cfg())
+                cfg = self._ondemand_cfg()
+                if new_path in await self._active_paths():
+                    # Laufenden Seitenkanal nicht durch einen Konfig-Patch unterbrechen.
+                    self._deferred_path_cfgs[new_path] = cfg
+                else:
+                    await self.mtx.add_or_patch_path(new_path, cfg)
+                    self._deferred_path_cfgs.pop(new_path, None)
             else:
                 await self._stop_locked(self.workers.get(new_path))
                 await self.mtx.delete_path(new_path)

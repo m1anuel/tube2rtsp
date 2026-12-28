@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.27.0"
+APP_VERSION = "1.27.1"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -536,7 +536,10 @@ async def api_site_update(site_id: str, body: dict[str, Any] = Body(...)) -> dic
     site = store.update_site(site_id, norm)
     if changed_adapter or sort_changed:
         await scheduler.reset_site(site_id)
-    restart_worker = changed_adapter or sort_changed or old_slug != site["slug"]
+    # Adapter-/Sortierungswechsel werden im Hintergrund übernommen: laufender Kanal bleibt
+    # verbunden, die nächsten Videos nutzen die neuen Einstellungen. Nur ein Slug-Wechsel
+    # ändert den MediaMTX-Pfad und erfordert einen Neustart des alten Pfads.
+    restart_worker = old_slug != site["slug"]
     if changed_adapter or sort_changed or old_enabled != bool(site.get("enabled", True)):
         # Vorrat dieser Seite verwerfen und neu aufbauen (alte vorab geladene Videos passen nicht mehr)
         manager.preloader.reset_site(site_id)
