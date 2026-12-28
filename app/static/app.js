@@ -34,7 +34,9 @@
       toast_unlock_site: 'Seitenrotation wieder aktiv.',
       hint_passthrough: 'Pass-through: Video wird nicht neu kodiert, Ton auf einheitliche Lautheit normalisiert (AAC).',
       sites_title: 'Seiten',
-      sites_sub: 'Reihenfolge = Rotation im Mix. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream (startet bei RTSP-Zugriff).',
+      sites_sub_order: 'Reihenfolge = Rotation im Mix: Die Seiten laufen nacheinander. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream (startet bei RTSP-Zugriff).',
+      sites_sub_random: 'Zufall = gemischte Rotation im Mix: Die Seiten werden zufällig gewechselt. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream (startet bei RTSP-Zugriff).',
+      sites_sub_locked: 'Nur {site} = Im Mix laufen nur Videos dieser Seite. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream (startet bei RTSP-Zugriff).',
       btn_add_site: '+ Seite hinzufügen',
       sites_collapse: 'Einklappen',
       sites_expand: 'Ausklappen',
@@ -305,7 +307,9 @@
       toast_unlock_site: 'Site rotation active again.',
       hint_passthrough: 'Pass-through: video is not re-encoded, audio is normalized to consistent loudness (AAC).',
       sites_title: 'Sites',
-      sites_sub: 'Order = rotation in the mix. Every enabled site also gets its own on-demand stream (starts on RTSP access).',
+      sites_sub_order: 'In order = rotation in the mix: sites play one after another. Every enabled site also gets its own on-demand stream (starts on RTSP access).',
+      sites_sub_random: 'Random = mixed rotation in the mix: sites are switched randomly. Every enabled site also gets its own on-demand stream (starts on RTSP access).',
+      sites_sub_locked: 'Only {site} = the mix plays only videos from this site. Every enabled site also gets its own on-demand stream (starts on RTSP access).',
       btn_add_site: '+ Add site',
       sites_collapse: 'Collapse',
       sites_expand: 'Expand',
@@ -903,6 +907,12 @@
 
     const rotRandom = ((st.settings && st.settings.site_rotation_mode) || 'order') === 'random';
     const lockedSiteId = mt.locked_site_id || '';
+    const sitesSub = $('#sites-sub');
+    if (sitesSub) {
+      sitesSub.textContent = lockedSiteId
+        ? t('sites_sub_locked', { site: mt.locked_site_name || '–' })
+        : t(rotRandom ? 'sites_sub_random' : 'sites_sub_order');
+    }
     document.querySelectorAll('#mix-rotation-mode .mode-btn').forEach((b) => {
       const active = (b.dataset.rotationMode === 'random') === rotRandom;
       b.classList.toggle('active', active);
