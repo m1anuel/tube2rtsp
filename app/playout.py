@@ -1645,9 +1645,12 @@ class StreamWorker:
                         entry = self.manager.preloader.entries.get(item.uid)
                         kept = entry is not None and not entry.claimed and entry.state in ("preparing", "ready")
                         if self._switch_mode == "jump" and item.uid != self._jump_uid:
-                            # Altes Vorbereitungsvideo vor dem Playlist-Ziel verwerfen.
-                            self.manager.preloader.discard_uid(item.uid)
-                            self.scheduler.release(item.uid)
+                            # Altes Vorbereitungsvideo vor dem Playlist-Ziel weiter unten einreihen.
+                            ent = self.manager.preloader.entries.get(item.uid)
+                            if ent is not None and not ent.claimed:
+                                self.manager.preloader.defer_uid(item.uid)
+                            else:
+                                self.scheduler.release(item.uid)
                         elif kept:
                             self.manager.preloader.give_back(item)
                         else:
@@ -2935,6 +2938,7 @@ class PreloadManager:
         self.store = store
         self.scheduler = scheduler
         self.queues: dict[str, deque[PreloadEntry]] = {}
+        self.deferred: dict[str, deque[PreloadEntry]] = {}
         self.entries: dict[str, PreloadEntry] = {}
         self.manager: "WorkerManager | None" = None
         self._supervisor: asyncio.Task | None = None
@@ -3083,6 +3087,32 @@ class PreloadManager:
         required: dict[str, int] = {}
         for site in plan:
             required[site["id"]] = required.get(site["id"], 0) + 1
+        # Beim Weiterschalten übersprungene (noch nicht fertige) Einträge werden weiter
+        # unten wieder eingereiht, sobald ihre Seite im Planungsfenster wieder auftaucht.
+        for sid in list(self.deferred):
+            dq = self.deferred.get(sid)
+            if not dq:
+                self.deferred.pop(sid, None)
+                continue
+            if sid not in required:
+                continue
+            q = self.queues.setdefault(sid, deque())
+            active_q = sum(
+                1 for e in q
+                if not e.claimed and not e.in_use and e.state in ("preparing", "ready")
+            )
+            free = max(0, required[sid] - active_q)
+            while free > 0 and dq:
+                ent = dq.popleft()
+                if ent.claimed or ent.state not in ("preparing", "ready"):
+                    continue
+                if ent.in_use:
+                    dq.appendleft(ent)
+                    break
+                q.append(ent)
+                free -= 1
+            if not dq:
+                self.deferred.pop(sid, None)
         # Nicht mehr benötigte Vorrats-Einträge (hinteres Ende der Seiten-Warteschlange) freigeben
         for sid in list(self.queues):
             q = self.queues.get(sid)
@@ -3386,6 +3416,10 @@ class PreloadManager:
         if q is not None:
             with contextlib.suppress(ValueError):
                 q.remove(entry)
+        dq = self.deferred.get(entry.site_id)
+        if dq is not None:
+            with contextlib.suppress(ValueError):
+                dq.remove(entry)
         if remove_from_dict and self.entries.get(entry.item.uid) is entry:
             self.entries.pop(entry.item.uid, None)
         if entry.media_dir:
@@ -3411,6 +3445,7 @@ class PreloadManager:
                 continue  # Worker räumt die Datei nach dem Remux selbst auf
             self._abort_entry(entry, release=True)
         self.queues[site_id] = deque()
+        self.deferred.pop(site_id, None)
         self._exhausted_sites.discard(site_id)
         self._wake(site_id)
 
@@ -3420,6 +3455,11 @@ class PreloadManager:
         for entry in list(self.entries.values()):
             if not entry.claimed and not entry.in_use and entry.site_id not in {s["id"] for s in self.store.sites}:
                 self._abort_entry(entry, release=True)
+        for dq in list(self.deferred.values()):
+            for entry in list(dq):
+                if not entry.claimed and not entry.in_use:
+                    self._abort_entry(entry, release=True)
+        self.deferred.clear()
         self._exhausted_sites.clear()
         self.kick()
 
@@ -3535,6 +3575,27 @@ class PreloadManager:
         if entry.task is not None and not entry.task.done() and entry.task is not asyncio.current_task():
             entry.task.cancel()
         self._cleanup_entry(entry, remove_from_dict=True, release=True)
+        return True
+
+    def defer_uid(self, uid: str) -> bool:
+        """Eintrag weiter unten in der Playlist wieder einreihen (nicht verwerfen).
+
+        Der Eintrag bleibt im Vorrat (laufender Download läuft weiter) und wird aus
+        der Warteschlange seiner Seite entfernt; der Planer setzt ihn wieder ein,
+        sobald die Seite im weiteren Rotationsfenster erneut dran ist.
+        """
+        entry = self.entries.get(uid)
+        if entry is None or entry.claimed:
+            return False
+        q = self.queues.get(entry.site_id)
+        if q is not None:
+            with contextlib.suppress(ValueError):
+                q.remove(entry)
+        entry.in_use = False
+        dq = self.deferred.setdefault(entry.site_id, deque())
+        if entry not in dq:
+            dq.append(entry)
+        self._wake(entry.site_id)
         return True
 
     @staticmethod
@@ -4178,23 +4239,64 @@ class WorkerManager:
             return {"ok": True, "next_site_id": next_id, "next_site_name": next_site.get("name", next_id)}
 
     async def skip_to_next_video(self) -> dict[str, Any]:
-        """Im Mix-Kanal das aktuelle Video überspringen (nächstes Video der Rotation, Stream bleibt verbunden)."""
+        """Im Mix-Kanal das aktuelle Video überspringen (Stream bleibt verbunden).
+
+        Ist das nächste Video noch nicht fertig, wird es weiter unten wieder eingereiht
+        und stattdessen das nächste bereits fertig bearbeitete Video aus der Playlist
+        genommen.
+        """
         async with self._lock:
             worker = self.workers.get(MIX_STREAM)
             if worker is None or not worker.is_running():
                 return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
-            worker.request_next_video()
-            return {"ok": True, "seamless": True}
+            queued_real = [
+                seg for seg in worker._queued_segments()
+                if not seg.info.get("system") and not seg.info.get("repeat_copy")
+            ]
+            if queued_real:
+                worker.request_next_video()
+                return {"ok": True, "seamless": True}
+            preload = self.preloader
+            prep_uid = worker._preparing_uid
+            prep_entry = preload.entries.get(prep_uid) if prep_uid else None
+            entries = preload.upcoming_entries()
+            seq: list[tuple[str, str, Any]] = []
+            if prep_uid:
+                seq.append(("preparing", prep_uid, prep_entry))
+            for ent in entries:
+                seq.append(("preload", ent.item.uid, ent))
+            ready_idx: int | None = None
+            for i, (kind, _uid, obj) in enumerate(seq):
+                if kind == "preparing":
+                    if obj is not None and obj.state == "ready":
+                        ready_idx = i
+                        break
+                elif obj is not None and obj.state == "ready":
+                    ready_idx = i
+                    break
+            if ready_idx is None or ready_idx == 0:
+                # Kein fertiges Video weiter unten oder das nächste ist bereits fertig:
+                # normale Weiterschaltung (ggf. warten, bis das nächste bereit ist).
+                worker.request_next_video()
+                return {"ok": True, "seamless": True}
+            skipped = [uid for _k, uid, _o in seq[:ready_idx]]
+            target_uid = seq[ready_idx][1]
+            res = self._play_upcoming_locked(target_uid)
+            if not res.get("ok"):
+                return res
+            res["skipped"] = skipped
+            res["skipped_count"] = len(skipped)
+            return res
 
     async def play_upcoming(self, uid: str) -> dict[str, Any]:
-        """Ein fertig bearbeitetes Video aus der Playlist als Nächstes abspielen.
-
-        Das aktuelle Video läuft weiter, bis das gewählte Ziel bereit ist; danach wird
-        nahtlos umgeschaltet und ab dem gewählten Video die Playlist nach unten
-        weitergespielt. Davor liegende Einträge werden übersprungen.
-        """
-        uid = str(uid or "")
+        """Ein fertig bearbeitetes Video aus der Playlist als Nächstes abspielen."""
         async with self._lock:
+            return self._play_upcoming_locked(str(uid or ""))
+
+    def _play_upcoming_locked(self, uid: str) -> dict[str, Any]:
+        """Playlist-Ziel setzen: davor liegende Einträge werden übersprungen bzw.
+        noch nicht fertige Einträge weiter unten wieder eingereiht."""
+        if True:
             worker = self.workers.get(MIX_STREAM)
             if worker is None or not worker.is_running():
                 return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
@@ -4237,10 +4339,22 @@ class WorkerManager:
             if site_obj is None or not site_obj.get("enabled", True):
                 return {"ok": False, "detail": "Seite nicht verfügbar."}
             limit = max(1, int(site_obj.get("count_before_switch") or 3))
-            # Einträge vor dem Ziel freigeben/überspringen (nur nicht beanspruchte).
-            for kind2, u2, obj2, _sid2 in seq[:idx]:
+            # Einträge vor dem Ziel: noch nicht fertige Videos weiter unten einreihen,
+            # fertige Einträge (manuelle Auswahl eines späteren Videos) überspringen.
+            deferred_same = 0
+            for kind2, u2, obj2, sid2 in seq[:idx]:
+                if kind2 == "preparing":
+                    # Das alte Vorbereitungsvideo wird beim Sprung weiter unten eingereiht.
+                    if sid2 == target_site and u2 != uid:
+                        deferred_same += 1
+                    continue
                 if kind2 == "preload" and obj2 is not None:
-                    preload.discard_uid(u2)
+                    if obj2.state != "ready":
+                        if sid2 == target_site:
+                            deferred_same += 1
+                        preload.defer_uid(u2)
+                    else:
+                        preload.discard_uid(u2)
             # Rotationsposition für das Ziel und die Folge-Einträge bestimmen.
             k_same = 0
             seen_other = False
@@ -4250,7 +4364,8 @@ class WorkerManager:
                 else:
                     seen_other = True
                     break
-            count_before = max(0, limit - k_same) if seen_other else 0
+            remaining_same = k_same + deferred_same
+            count_before = max(0, limit - remaining_same) if seen_other else 0
             count_before = min(count_before, limit - 1)
             if kind == "preparing":
                 # Ziel wird bereits vorbereitet: Rotationszustand beibehalten;
@@ -4266,7 +4381,7 @@ class WorkerManager:
                         if ent is target:
                             break
                         if not ent.in_use and not ent.claimed:
-                            preload.discard_uid(ent.item.uid)
+                            preload.defer_uid(ent.item.uid)
                 worker._jump_site_id = target_site
                 worker._jump_site_count = count_before
                 worker.mix_site_id = target_site
