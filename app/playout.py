@@ -2698,11 +2698,8 @@ class PreloadManager:
         s = self.store.settings
         if not s.get("preload_enabled", True):
             return 0
-        if s.get("mix_on_demand", True):
-            # Im On-Demand-Modus nur vorladen, solange der Mix tatsächlich läuft.
-            worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
-            if worker is None or not worker.is_running():
-                return 0
+        # Auch im On-Demand-Leerlauf wird beim App-Start vorgeladen, damit der Mix
+        # beim ersten Zugriff sofort mit einem fertigen Video starten kann.
         try:
             return max(0, min(20, int(s.get("preload_count", 2) or 0)))
         except Exception:
