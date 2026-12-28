@@ -1919,7 +1919,7 @@ class StreamWorker:
                 if prepare_task.done():
                     if prepare_task.cancelled():
                         entry = self.manager.preloader.entries.get(item.uid)
-                        kept = entry is not None and not entry.claimed and entry.state in ("preparing", "ready")
+                        kept = entry is not None and not entry.claimed and entry.state in ("waiting", "preparing", "ready")
                         if self._switch_mode == "jump" and item.uid != self._jump_uid:
                             # Altes Vorbereitungsvideo vor dem Playlist-Ziel weiter unten einreihen.
                             ent = self.manager.preloader.entries.get(item.uid)
@@ -1959,7 +1959,7 @@ class StreamWorker:
                 if prepare_task.done():
                     if prepare_task.cancelled():
                         entry = self.manager.preloader.entries.get(item.uid)
-                        kept = entry is not None and not entry.claimed and entry.state in ("preparing", "ready")
+                        kept = entry is not None and not entry.claimed and entry.state in ("waiting", "preparing", "ready")
                         if kept:
                             self.manager.preloader.give_back(item)
                         else:
@@ -3182,7 +3182,7 @@ class _PreloadDownloader:
 class PreloadEntry:
     item: VideoItem
     site_id: str
-    state: str = "preparing"          # preparing | ready | failed | consumed
+    state: str = "preparing"          # waiting | preparing | ready | failed | consumed
     detail: str = "Wartet …"
     pct: int | None = None
     media_dir: str = ""
@@ -3378,12 +3378,12 @@ class PreloadManager:
             q = self.queues.setdefault(sid, deque())
             active_q = sum(
                 1 for e in q
-                if not e.claimed and not e.in_use and e.state in ("preparing", "ready")
+                if not e.claimed and not e.in_use and e.state in ("waiting", "preparing", "ready")
             )
             free = max(0, required[sid] - active_q)
             while free > 0 and dq:
                 ent = dq.popleft()
-                if ent.claimed or ent.state not in ("preparing", "ready"):
+                if ent.claimed or ent.state not in ("waiting", "preparing", "ready"):
                     continue
                 if ent.in_use:
                     dq.appendleft(ent)
@@ -3398,7 +3398,7 @@ class PreloadManager:
             if q is None:
                 continue
             want = required.get(sid, 0)
-            active = [e for e in q if e.state in ("preparing", "ready") and not e.claimed and not e.in_use]
+            active = [e for e in q if e.state in ("waiting", "preparing", "ready") and not e.claimed and not e.in_use]
             overflow = len(active) - want
             if overflow > 0:
                 for entry in reversed(list(active)):
@@ -3407,25 +3407,20 @@ class PreloadManager:
                     self._abort_entry(entry, release=False)
                     self.scheduler.unpick(entry.item.uid)
                     overflow -= 1
-        # Fehlende Einträge in Rotationsreihenfolge anlegen: pro Seite läuft höchstens
-        # ein Download gleichzeitig. Sobald ein Download fertig ist und das Video nur
-        # noch geprüft/normalisiert wird (processing), darf der nächste Download für
-        # dieselbe Seite bereits starten.
+        # Fehlende Einträge in Rotationsreihenfolge anlegen. Alle geplanten Slots
+        # werden sofort als Einträge angelegt (stabile Playlist-Reihenfolge, nichts
+        # wird später zwischen bereits sichtbare Einträge eingeschoben); Downloads
+        # starten pro Seite höchstens einer gleichzeitig, Bearbeitung darf überlappen.
         have: dict[str, int] = {}
-        downloading_sites: set[str] = set()
         for sid, q in self.queues.items():
             for entry in q:
-                if entry.claimed or entry.in_use or entry.state not in ("preparing", "ready"):
+                if entry.claimed or entry.in_use or entry.state not in ("waiting", "preparing", "ready"):
                     continue
                 have[sid] = have.get(sid, 0) + 1
-                if entry.state == "preparing" and not entry.processing:
-                    downloading_sites.add(sid)
         needed = {sid: max(0, required.get(sid, 0) - have.get(sid, 0)) for sid in required}
         for site in plan:
             sid = site["id"]
             if needed.get(sid, 0) <= 0:
-                continue
-            if sid in downloading_sites:
                 continue
             if self._total_ready_bytes() >= PRELOAD_MAX_TOTAL_BYTES:
                 break
@@ -3439,20 +3434,39 @@ class PreloadManager:
                 log.warning("Vorladen: Auswahl für %s fehlgeschlagen: %s", site.get("name", sid), exc)
                 continue
             if item is None:
-                if not any(e.site_id == sid and e.state in ("preparing", "ready") for e in self.entries.values()):
+                if not any(e.site_id == sid and e.state in ("waiting", "preparing", "ready") for e in self.entries.values()):
                     self._exhausted_sites.add(sid)
                 continue
             self._exhausted_sites.discard(sid)
             q = self.queues.setdefault(sid, deque())
-            entry = PreloadEntry(item=item, site_id=sid)
+            entry = PreloadEntry(item=item, site_id=sid, state="waiting", detail="Wartet …")
             q.append(entry)
             self.entries[item.uid] = entry
-            entry.task = asyncio.create_task(
-                self._prepare_entry(entry, {**site}), name=f"preload-{sid}-{item.id}",
-            )
             have[sid] = have.get(sid, 0) + 1
             needed[sid] -= 1
-            downloading_sites.add(sid)
+        # Downloads starten: pro Seite läuft höchstens ein aktiver Download; sobald
+        # dieser fertig geladen ist und nur noch bearbeitet wird (processing), startet
+        # der nächste Download derselben Seite.
+        for sid, q in list(self.queues.items()):
+            active_dl = any(
+                e.state == "preparing" and not e.processing
+                for e in q
+                if not e.claimed and not e.in_use
+            )
+            if active_dl:
+                continue
+            for entry in q:
+                if entry.claimed or entry.in_use or entry.state != "waiting":
+                    continue
+                site_obj = self.store.get_site(sid) or {
+                    "id": sid, "slug": sid, "name": sid, "adapter": "", "base_url": "", "config": {},
+                }
+                entry.state = "preparing"
+                entry.detail = "Starte …"
+                entry.task = asyncio.create_task(
+                    self._prepare_entry(entry, {**site_obj}), name=f"preload-{sid}-{entry.item.id}",
+                )
+                break
         # Genau das nächste kommende Video (nur wenn kein fertiges Folgevideo in der
         # Mix-Warteschlange liegt) lädt ohne Limit; alle weiteren Vorladungen gedrosselt.
         self._assign_priority(plan)
@@ -3471,7 +3485,7 @@ class PreloadManager:
             # Der Producer bereitet gerade das nächste Video vor (auch wenn es aus der
             # Vorrats-Warteschlange entnommen wurde): nur dieses lädt ohne Limit.
             ent = self.entries.get(prep_uid)
-            if ent is not None and not ent.claimed and ent.state == "preparing":
+            if ent is not None and not ent.claimed and ent.state in ("waiting", "preparing"):
                 ent.unlimited = True
                 if not prev.get(ent.item.uid, False):
                     site = self.store.get_site(ent.site_id) or {}
@@ -3489,7 +3503,7 @@ class PreloadManager:
                 continue
             while q:
                 cand = q.popleft()
-                if cand.claimed or cand.state not in ("preparing", "ready"):
+                if cand.claimed or cand.state not in ("waiting", "preparing", "ready"):
                     continue
                 chosen = cand
                 break
@@ -3752,7 +3766,7 @@ class PreloadManager:
         if not q:
             return None
         for entry in list(q):
-            if entry.state not in ("preparing", "ready"):
+            if entry.state not in ("waiting", "preparing", "ready"):
                 with contextlib.suppress(ValueError):
                     q.remove(entry)
         if not q:
@@ -3784,7 +3798,7 @@ class PreloadManager:
 
     def give_back(self, item: VideoItem) -> bool:
         entry = self.entries.get(item.uid)
-        if entry is None or entry.claimed or entry.state not in ("preparing", "ready"):
+        if entry is None or entry.claimed or entry.state not in ("waiting", "preparing", "ready"):
             return False
         entry.in_use = False
         q = self.queues.setdefault(entry.site_id, deque())
@@ -3821,7 +3835,7 @@ class PreloadManager:
             entry: PreloadEntry | None = None
             while q:
                 cand = q.popleft()
-                if cand.claimed or cand.state not in ("preparing", "ready"):
+                if cand.claimed or cand.state not in ("waiting", "preparing", "ready"):
                     continue
                 entry = cand
                 break
@@ -3885,6 +3899,8 @@ class PreloadManager:
         """loading = wird heruntergeladen, processing = wird bearbeitet, ready = fertig."""
         if entry.state == "ready":
             return "ready"
+        if entry.state == "waiting":
+            return "loading"
         if entry.state == "preparing":
             if entry.processing:
                 return "processing"
@@ -3897,9 +3913,9 @@ class PreloadManager:
     def site_status(self, site_id: str) -> dict[str, Any]:
         limit = self._limit()
         q = self.queues.get(site_id) or deque()
-        active = [e for e in q if e.state in ("preparing", "ready")]
+        active = [e for e in q if e.state in ("waiting", "preparing", "ready")]
         ready = [e for e in active if e.state == "ready"]
-        preparing = [e for e in active if e.state == "preparing"]
+        preparing = [e for e in active if e.state in ("waiting", "preparing")]
         first = preparing[0] if preparing else None
         progress = None
         if first is not None:
