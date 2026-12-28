@@ -3303,6 +3303,7 @@ class WorkerManager:
         self._mix_idle_task: asyncio.Task | None = None
         self._mix_idle_since: float | None = None
         self._mix_random_start: str | None = None
+        self._deferred_path_cfgs: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ Start/Stop
     async def startup(self) -> None:
@@ -3412,6 +3413,7 @@ class WorkerManager:
             if name.startswith(SITE_PATH_PREFIX) and name not in desired:
                 await self.mtx.delete_path(name)
         self._last_config_paths = set(desired)
+        self._deferred_path_cfgs.clear()
 
     async def apply_mix_mode(self) -> None:
         """MediaMTX-Mix-Pfad an den On-Demand-Schalter anpassen."""
@@ -3423,6 +3425,55 @@ class WorkerManager:
                 self._next_start.pop(MIX_STREAM, None)
                 self.preloader.kick()
         self.kick()
+
+    async def apply_ondemand_configs(self) -> None:
+        """On-Demand-Nachlauf ändern, ohne laufende Streams zu unterbrechen.
+
+        Idle Pfade werden sofort gepatcht; aktive Pfade (Publisher/Reader) erst nach
+        dem Stoppen, damit MediaMTX die Verbindung nicht neu aufbaut.
+        """
+        snap = await self.mtx.paths_snapshot()
+        active: set[str] = set()
+        for name, info in snap.items():
+            if info.get("live") or int(info.get("readers", 0) or 0) > 0:
+                active.add(name)
+        for name, worker in self.workers.items():
+            if worker.is_running():
+                active.add(name)
+        mix_cfg = self._mix_path_cfg()
+        if MIX_STREAM in active:
+            self._deferred_path_cfgs[MIX_STREAM] = mix_cfg
+        else:
+            await self.mtx.add_or_patch_path(MIX_STREAM, mix_cfg)
+            self._deferred_path_cfgs.pop(MIX_STREAM, None)
+        for site in self.store.enabled_sites():
+            path = site_path(site)
+            cfg = self._ondemand_cfg()
+            if path in active:
+                self._deferred_path_cfgs[path] = cfg
+            else:
+                await self.mtx.add_or_patch_path(path, cfg)
+                self._deferred_path_cfgs.pop(path, None)
+        log.info("On-Demand-Nachlauf aktualisiert (aktive Streams unverändert, %d zurückgestellt)", len(self._deferred_path_cfgs))
+
+    async def _flush_deferred_cfg(self, name: str) -> None:
+        cfg = self._deferred_path_cfgs.get(name)
+        if cfg is None:
+            return
+        info = await self.mtx.path_info(name)
+        if info is not None:
+            readers = info.get("readers")
+            if isinstance(readers, list):
+                count = len(readers)
+            elif isinstance(readers, int):
+                count = readers
+            else:
+                count = int(info.get("readerCount", 0) or 0)
+            if path_is_live(info) or count > 0:
+                return
+        await self.mtx.add_or_patch_path(name, cfg)
+        self._deferred_path_cfgs.pop(name, None)
+        log.info("On-Demand-Nachlauf für Pfad %s nachträglich übernommen", name)
 
     async def on_site_added(self, site: dict[str, Any]) -> None:
         async with self._lock:
@@ -3507,6 +3558,8 @@ class WorkerManager:
                 if (worker is None or not worker.is_running()) and now >= self._next_start.get(MIX_STREAM, 0.0):
                     self._start_locked(MIX_STREAM, "mix", None)
                     self._next_start[MIX_STREAM] = now + 3.0
+            for dname in list(self._deferred_path_cfgs):
+                await self._flush_deferred_cfg(dname)
             # Seitenkanäle laufen nur bei Bedarf (On-Demand): hier nur verwaiste Worker
             # gelöschter/deaktivierter/umbenannter Seiten aufräumen.
             enabled_sites = {s["id"]: s for s in self.store.enabled_sites()}
@@ -3595,6 +3648,8 @@ class WorkerManager:
             self._mix_random_start = None
             self._mix_idle_since = None
         await worker.stop()
+        if worker.name in self._deferred_path_cfgs:
+            await self._flush_deferred_cfg(worker.name)
 
     # ------------------------------------------------------------------ Öffentliche Steuerung
     async def ensure_on_demand(self, path: str) -> StreamWorker:

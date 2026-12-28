@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.26.6"
+APP_VERSION = "1.27.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -654,8 +654,8 @@ async def api_settings_put(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if old.get("site_rotation_mode") != new.get("site_rotation_mode"):
         app.state.manager.reset_random_start()
     if int(old.get("ondemand_minutes", 5)) != int(new.get("ondemand_minutes", 5)):
-        # MediaMTX-Pfade (Mix + Seitenkanäle) sofort mit dem neuen On-Demand-Nachlauf aktualisieren.
-        await app.state.manager.sync_paths()
+        # MediaMTX-Pfade aktualisieren, ohne laufende Streams zu unterbrechen (aktive Pfade später).
+        await app.state.manager.apply_ondemand_configs()
     if int(old.get("min_video_minutes", 0)) != int(new.get("min_video_minutes", 0)):
         # Mindestdauer geändert: gefilterte Videos neu bewerten und Vorrat neu aufbauen.
         app.state.scheduler.clear_filtered()
