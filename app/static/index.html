@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=41">
+  <link rel="stylesheet" href="/static/style.css?v=42">
 </head>
 <body>
   <header class="topbar">
@@ -130,23 +130,25 @@
     </section>
 
     <!-- ============================== Seiten -->
-    <section class="section-head">
-      <div>
-        <div class="section-title-row">
-          <button id="btn-toggle-sites" class="btn-toggle-chevron" type="button" aria-expanded="true" aria-controls="sites-list" title="Einklappen">
-            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
-          </button>
-          <h2 data-i18n="sites_title">Seiten</h2>
+    <section class="card sites-card" id="sites-card">
+      <div class="card-head">
+        <div>
+          <div class="section-title-row">
+            <button id="btn-toggle-sites" class="btn-toggle-chevron" type="button" aria-expanded="true" aria-controls="sites-list" title="Einklappen">
+              <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <h2 data-i18n="sites_title">Seiten</h2>
+          </div>
+          <p class="sub" data-i18n="sites_sub">Reihenfolge = Rotation im Mix. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream (startet bei RTSP-Zugriff).</p>
         </div>
-        <p class="sub" data-i18n="sites_sub">Reihenfolge = Rotation im Mix. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream (startet bei RTSP-Zugriff).</p>
+        <div class="section-actions">
+          <button id="btn-add-site" class="btn btn-primary" type="button" data-i18n="btn_add_site">+ Seite hinzufügen</button>
+        </div>
       </div>
-      <div class="section-actions">
-        <button id="btn-add-site" class="btn btn-primary" type="button" data-i18n="btn_add_site">+ Seite hinzufügen</button>
+      <div id="sites-list" class="sites-grid">
+        <div class="card placeholder" data-i18n="sites_loading">Lade Seiten …</div>
       </div>
     </section>
-    <div id="sites-list" class="sites-grid">
-      <div class="card placeholder" data-i18n="sites_loading">Lade Seiten …</div>
-    </div>
 
     <!-- ============================== Einstellungen -->
     <section class="card settings-card" id="settings-card">

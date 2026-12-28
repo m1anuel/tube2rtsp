@@ -445,8 +445,10 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 .btn-toggle-chevron:focus-visible { outline: 2px solid rgba(196, 181, 253, 0.8); outline-offset: 1px; }
 .btn-toggle-chevron .chev { width: 15px; height: 15px; display: block; transition: transform 0.18s ease; }
 .btn-toggle-chevron.collapsed .chev { transform: rotate(-90deg); }
-.section-head .sub { color: var(--muted); font-size: 0.85rem; margin-top: 4px; max-width: 680px; }
-.sites-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 18px; }
+.section-head .sub, .sites-card .sub { color: var(--muted); font-size: 0.85rem; margin-top: 4px; max-width: 680px; }
+.sites-card .card-head { align-items: flex-start; margin-bottom: 16px; }
+.sites-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 14px; }
+.sites-card .site-card { background: rgba(255, 255, 255, 0.018); }
 .sites-grid .placeholder { grid-column: 1 / -1; text-align: center; color: var(--muted); padding: 34px; }
 .empty-state { grid-column: 1 / -1; text-align: center; padding: 36px 20px; color: var(--muted); }
 
