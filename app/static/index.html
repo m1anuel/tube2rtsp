@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=37">
+  <link rel="stylesheet" href="/static/style.css?v=38">
 </head>
 <body>
   <header class="topbar">
@@ -49,11 +49,13 @@
           <div class="eyebrow" data-i18n="mix_eyebrow">Mix-Kanal</div>
           <h2 data-i18n="mix_title">Ein Stream, alle Seiten</h2>
         </div>
-        <div class="hero-pills">
+        <div class="hero-mode-center">
           <div id="mix-mode-toggle" class="mode-toggle hero-mode-toggle" role="group" aria-label="Betriebsmodus" data-i18n-aria="mode_toggle_aria">
             <button type="button" class="mode-btn active" data-mix-mode="ondemand" data-i18n="mode_ondemand">On-Demand</button>
             <button type="button" class="mode-btn" data-mix-mode="live" data-i18n="mode_live">Live</button>
           </div>
+        </div>
+        <div class="hero-pills">
           <span id="mix-status-pill" class="pill pill-muted"><span class="dot"></span><span data-i18n="mix_waiting">wartet …</span></span>
         </div>
       </div>
