@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=34">
+  <link rel="stylesheet" href="/static/style.css?v=35">
 </head>
 <body>
   <header class="topbar">
@@ -50,6 +50,10 @@
           <h2 data-i18n="mix_title">Ein Stream, alle Seiten</h2>
         </div>
         <div class="hero-pills">
+          <div id="mix-mode-toggle" class="mode-toggle hero-mode-toggle" role="group" aria-label="Betriebsmodus" data-i18n-aria="mode_toggle_aria">
+            <button type="button" class="mode-btn active" data-mix-mode="ondemand" data-i18n="mode_ondemand">On-Demand</button>
+            <button type="button" class="mode-btn" data-mix-mode="live" data-i18n="mode_live">Live</button>
+          </div>
           <span id="mix-status-pill" class="pill pill-muted"><span class="dot"></span><span data-i18n="mix_waiting">wartet …</span></span>
         </div>
       </div>
@@ -189,9 +193,6 @@
           <small data-i18n="set_ondemand_help">Gilt für Mix- und Seitenkanäle: So viele Minuten laufen On-Demand-Streams nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen (einstellbar in 5-Minuten-Schritten).</small>
         </label>
         <div class="field checks">
-          <label class="check"><input id="set-mix" name="mix_enabled" type="checkbox"> <span data-i18n="chk_mix">Mix-Kanal aktiv</span></label>
-          <label class="check"><input id="set-mix-ondemand" name="mix_on_demand" type="checkbox"> <span data-i18n="chk_mix_ondemand">Mix-Kanal On-Demand (startet bei Zugriff, stoppt ohne Zuschauer)</span></label>
-          <label class="check"><input id="set-preload" name="preload_enabled" type="checkbox"> <span data-i18n="chk_preload">Vorladen aktiv (Vorrat im Hintergrund aufbauen)</span></label>
           <label class="check"><input id="set-reencode" name="reencode_fallback" type="checkbox"> <span data-i18n="chk_reencode">Unbekannte Video-Codecs notfalls zu H.264 wandeln</span></label>
           <small><span data-i18n="rtsp_port_pre">Der RTSP-Port (</span><span id="set-port">8554</span><span data-i18n="rtsp_port_post">) wird im Container/Template festgelegt.</span></small>
         </div>
@@ -246,6 +247,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=44"></script>
+  <script src="/static/app.js?v=45"></script>
 </body>
 </html>

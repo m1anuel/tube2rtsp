@@ -88,6 +88,10 @@
       mix_pill_error: 'Fehler',
       mix_pill_disabled: 'deaktiviert',
       mix_pill_idle: 'On-Demand · bereit',
+      mode_ondemand: 'On-Demand',
+      mode_live: 'Live',
+      mode_toggle_aria: 'Betriebsmodus (On-Demand / Live)',
+      toast_mode_saved: 'Modus: {mode}',
       mix_pill_wait_publisher: 'wartet auf Publisher',
       viewers_one: '1 Zuschauer',
       viewers_many: '{n} Zuschauer',
@@ -342,6 +346,10 @@
       mix_pill_error: 'Error',
       mix_pill_disabled: 'disabled',
       mix_pill_idle: 'On-demand · ready',
+      mode_ondemand: 'On-Demand',
+      mode_live: 'Live',
+      mode_toggle_aria: 'Operating mode (On-Demand / Live)',
+      toast_mode_saved: 'Mode: {mode}',
       mix_pill_wait_publisher: 'waiting for publisher',
       viewers_one: '1 viewer',
       viewers_many: '{n} viewers',
@@ -830,6 +838,13 @@
       const active = (b.dataset.rotationMode === 'random') === rotRandom;
       b.classList.toggle('active', active);
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const onDemand = ((st.settings && st.settings.mix_on_demand) !== false);
+    document.querySelectorAll('#mix-mode-toggle .mode-btn').forEach((b) => {
+      const active = (b.dataset.mixMode === 'live') === !onDemand;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      b.disabled = enabled === false;
     });
     const mixRunning = ['playing', 'starting'].includes(status);
     const mixActive = ['playing', 'starting', 'paused'].includes(status);
@@ -1389,9 +1404,6 @@
     $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
     $('#set-ondemand-min').value = settings.ondemand_minutes ?? 5;
-    $('#set-mix').checked = settings.mix_enabled !== false;
-    $('#set-mix-ondemand').checked = settings.mix_on_demand !== false;
-    $('#set-preload').checked = settings.preload_enabled !== false;
     $('#set-reencode').checked = settings.reencode_fallback !== false;
     $('#set-port').textContent = settings.rtsp_port ?? 8554;
   }
@@ -1409,9 +1421,6 @@
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
       ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-ondemand-min').value, 10) || 5) / 5) * 5)),
-      mix_enabled: $('#set-mix').checked,
-      mix_on_demand: $('#set-mix-ondemand').checked,
-      preload_enabled: $('#set-preload').checked,
       reencode_fallback: $('#set-reencode').checked,
     };
     try {
@@ -2010,6 +2019,20 @@
       if (!item) return;
       e.preventDefault();
       playPlaylistItem(item.dataset.playUid);
+    });
+    $('#mix-mode-toggle').addEventListener('click', async (e) => {
+      const btn = e.target.closest('.mode-btn');
+      if (!btn || btn.disabled) return;
+      const wantOnDemand = btn.dataset.mixMode !== 'live';
+      const curOnDemand = !(S.status && S.status.settings && S.status.settings.mix_on_demand === false);
+      if (wantOnDemand === curOnDemand) return;
+      try {
+        const res = await api('/api/settings', { method: 'PUT', body: JSON.stringify({ mix_on_demand: wantOnDemand }) });
+        if (S.status) S.status.settings = res.settings;
+        toast(t('toast_mode_saved', { mode: t(wantOnDemand ? 'mode_ondemand' : 'mode_live') }));
+        S.settingsPopulated = false;
+        await refreshStatus();
+      } catch (err) { toast(err.message, true); }
     });
     $('#mix-rotation-mode').addEventListener('click', async (e) => {
       const btn = e.target.closest('.mode-btn');
