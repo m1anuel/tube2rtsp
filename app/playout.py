@@ -3386,7 +3386,9 @@ class WorkerManager:
         return {
             "source": "publisher",
             "runOnDemand": ONDEMAND_CMD,
-            "runOnDemandRestart": False,
+            # Wichtig: Nach Ende des Helfer-Prozesses (z. B. On-Demand-Stopp/Nachlauf)
+            # muss MediaMTX ihn beim nächsten RTSP-Zugriff wieder starten können.
+            "runOnDemandRestart": True,
             "runOnDemandStartTimeout": "30s",
             "runOnDemandCloseAfter": f"{int(close_after)}s",
             "overridePublisher": True,
