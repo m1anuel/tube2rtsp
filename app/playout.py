@@ -1409,7 +1409,7 @@ class StreamWorker:
                         total_size = os.path.getsize(path)
                 started = time.monotonic()
                 sent = 0
-                read_size = 8192 if pace_duration > 0 and total_size > 0 else CHUNK
+                read_size = 8192 if pace_duration > 0 and total_size > 0 else 65536
                 while True:
                     if self.stop_event.is_set():
                         return False
