@@ -783,6 +783,8 @@
     if (!list || !btn) return;
     const collapsed = !!S.sitesCollapsed;
     list.classList.toggle('hidden', collapsed);
+    const addBtn = $('#btn-add-site');
+    if (addBtn) addBtn.classList.toggle('hidden', collapsed);
     btn.classList.toggle('collapsed', collapsed);
     btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     const label = collapsed ? t('sites_expand') : t('sites_collapse');
