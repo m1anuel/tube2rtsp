@@ -306,12 +306,12 @@ async def loudness_gain_db(name: str, media_path: Path, label: str = "") -> floa
 
 
 def get_audio_sync_seconds(settings: dict[str, Any]) -> float:
-    """Tonversatz in Sekunden (-2.0 bis +2.0; positiv = Ton später)."""
+    """Tonversatz in Sekunden (-10.0 bis +10.0; positiv = Ton später)."""
     try:
         v = float(settings.get("audio_sync_seconds", 0.0) or 0.0)
     except Exception:
         return 0.0
-    return round(max(-2.0, min(2.0, v)), 1)
+    return round(max(-10.0, min(10.0, v)), 1)
 
 
 def audio_norm_filters(
