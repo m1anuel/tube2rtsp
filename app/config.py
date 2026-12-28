@@ -25,7 +25,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "history_size": 150,          # so viele zuletzt gespielte Videos pro Seite überspringen
     "min_video_minutes": 0,       # Mindestdauer der verwendeten Videos in Minuten (0 = aus)
     "reencode_fallback": True,    # unbekannte Codecs notfalls zu H.264 wandeln
-    "mix_enabled": True,          # Mix-Kanal aktiv (läuft dauerhaft live)
+    "mix_enabled": True,          # Mix-Kanal aktiv
+    "mix_on_demand": True,        # Mix-Kanal nur bei Zugriff starten, ohne Zuschauer stoppen
+    "mix_ondemand_minutes": 5,    # Nachlauf des Mix-Kanals ohne Zuschauer in Minuten (5er-Schritte)
     "ondemand_close_after": 120,  # Sekunden, die On-Demand-Seitenkanäle ohne Zuschauer weiterlaufen
     "preload_enabled": True,      # nächste Videos im Hintergrund vorladen/testen
     "preload_count": 2,           # so viele kommende Videos gesamt entlang der Mix-Rotation vorladen
@@ -72,7 +74,12 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         out["reencode_fallback"] = bool(raw["reencode_fallback"])
     if "mix_enabled" in raw:
         out["mix_enabled"] = bool(raw["mix_enabled"])
-    # On-Demand-Nachlauf in 5er-Schritten (5–3600 Sekunden)
+    if "mix_on_demand" in raw:
+        out["mix_on_demand"] = bool(raw["mix_on_demand"])
+    # Mix-On-Demand-Nachlauf in 5-Minuten-Schritten (5–1440 Minuten)
+    mix_od_val = clamp_int(raw.get("mix_ondemand_minutes", 5), 5, 1440, 5)
+    out["mix_ondemand_minutes"] = max(5, min(1440, int(round(mix_od_val / 5.0)) * 5))
+    # On-Demand-Nachlauf der Seitenkanäle in 5er-Schritten (5–3600 Sekunden)
     ondemand_val = clamp_int(raw.get("ondemand_close_after", 120), 5, 3600, 120)
     out["ondemand_close_after"] = max(5, min(3600, int(round(ondemand_val / 5.0)) * 5))
     if "preload_enabled" in raw:

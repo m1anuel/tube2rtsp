@@ -8,7 +8,9 @@ preloading, and logs.
 ## Features
 
 - **Mix channel** at `rtsp://<host>:<rtsp-port>/mix`: plays active sites in order and switches to
-  the next site after a configurable number of videos. It runs continuously live, independent of
+  the next site after a configurable number of videos. On-demand is enabled by default and
+  configurable: the mix starts on RTSP/HLS access and stops after a configurable grace period
+  without viewers (minutes, adjustable in 5-minute steps). It runs continuously live, independent of
   connected viewers.
 - **Per-site channels** at `rtsp://<host>:<rtsp-port>/site-<slug>`: start on demand when a client
   connects and stop automatically after a configurable grace period without viewers.
@@ -92,7 +94,9 @@ sort order, and description.
 | Minimum video duration | Skip videos shorter than this many minutes (0 disables the filter) |
 | Preload count | Total upcoming videos prepared in advance (finished videos already waiting in the mix queue count toward this total; nothing extra is downloaded once the configured number is ready); zero disables preloading |
 | Max download speed | Global download limit in Mbit/s across preload and playback downloads (0 = unlimited); the first video after startup loads once without limit so the stream starts faster |
-| Mix channel enabled | Make the mix channel available (runs continuously live) |
+| Mix channel enabled | Make the mix channel available |
+| Mix channel on-demand | Start the mix only on RTSP/HLS access and stop it after the grace period without viewers |
+| Mix on-demand grace period (minutes, 5-minute steps) | How long the mix keeps running after the last viewer disconnects before stopping |
 | On-demand grace period (site channels) | Seconds a per-site channel keeps running without viewers before it stops (5–3600, default 120) |
 | Preload enabled | Preload and pre-test upcoming videos |
 | Codec fallback to H.264 | Convert unsupported video codecs |

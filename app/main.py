@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.23.1"
+APP_VERSION = "1.24.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -266,13 +266,23 @@ async def build_status() -> dict[str, Any]:
     manager: WorkerManager = app.state.manager
     mtx: MediaMTX = app.state.mtx
     snap = await mtx.paths_snapshot()
+    mix_on_demand = bool(store.settings.get("mix_on_demand", True))
     mix_status = manager.worker_status(MIX_STREAM)
+    if mix_status is not None and mix_on_demand and not mix_status.get("running", True):
+        # Beendeter On-Demand-Mix gilt sofort als bereit (idle), nicht als gestoppt/Fehler.
+        mix_status = None
     if mix_status is None:
-        mix_state = "disabled" if not store.settings.get("mix_enabled", True) else "stopped"
+        if not store.settings.get("mix_enabled", True):
+            mix_state = "disabled"
+        elif mix_on_demand:
+            mix_state = "idle"
+        else:
+            mix_state = "stopped"
         mix_status = {
             "name": MIX_STREAM, "kind": "mix", "status": mix_state,
             "current": None, "pending": [], "prefetch": None, "cycle": None, "detail": "", "last_error": "",
-            "played_count": 0, "failed_count": 0, "repeat": False,
+            "played_count": 0, "failed_count": 0, "repeat": False, "running": False,
+            "switch_pending": False, "switch_mode": None, "switch_target": None,
         }
     mix_info = snap.get(MIX_STREAM, {})
     mix_status["readers"] = int(mix_info.get("readers", 0))
@@ -390,6 +400,16 @@ def _add_hls_start_tag(text: str) -> str:
 @app.api_route("/hls/{path:path}", methods=["GET", "HEAD"])
 async def hls_proxy(path: str, request: Request) -> Response:
     """MediaMTX-HLS (nur lokal) über den WebUI-Port erreichbar machen."""
+    # HLS-Zugriff auf den Mix-Kanal startet ihn im On-Demand-Modus (auch wenn MediaMTX
+    # den runOnDemand-Helfer nicht für HLS-Requests auslöst).
+    if path == "mix" or path.startswith("mix/"):
+        manager = getattr(app.state, "manager", None)
+        if (manager is not None and manager.store.settings.get("mix_on_demand", True)
+                and manager.store.settings.get("mix_enabled", True)):
+            try:
+                await manager.ensure_on_demand("mix")
+            except Exception:
+                pass
     url = f"{HLS_UPSTREAM}/{path}"
     if request.url.query:
         url += "?" + request.url.query
@@ -635,8 +655,12 @@ async def api_settings_put(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     # rtsp_port darf nicht aus dem WebUI geändert werden
     patch = {k: v for k, v in (body or {}).items() if k in DEFAULT_SETTINGS and k != "rtsp_port"}
     new = store.update_settings(patch)
-    if int(old.get("ondemand_close_after", 120)) != int(new.get("ondemand_close_after", 120)):
-        # MediaMTX-Seitenpfade sofort mit dem neuen On-Demand-Nachlauf aktualisieren.
+    mix_mode_changed = bool(old.get("mix_on_demand", True)) != bool(new.get("mix_on_demand", True))
+    if mix_mode_changed:
+        await app.state.manager.apply_mix_mode()
+    if (int(old.get("ondemand_close_after", 120)) != int(new.get("ondemand_close_after", 120))
+            or int(old.get("mix_ondemand_minutes", 5)) != int(new.get("mix_ondemand_minutes", 5))):
+        # MediaMTX-Pfade sofort mit dem neuen On-Demand-Nachlauf aktualisieren.
         await app.state.manager.sync_paths()
     if int(old.get("min_video_minutes", 0)) != int(new.get("min_video_minutes", 0)):
         # Mindestdauer geändert: gefilterte Videos neu bewerten und Vorrat neu aufbauen.

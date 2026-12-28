@@ -154,15 +154,21 @@
         <label class="field">
           <span data-i18n="set_download_limit_label">Download-Geschwindigkeit max. (Mbit/s)</span>
           <input id="set-download-limit" name="download_limit_mbps" type="number" min="0" max="10000" step="10">
-          <small data-i18n="set_download_limit_help">Globales Limit für alle Downloads (Vorladen und Wiedergabe) in Mbit/s – wie die Angabe beim Internetanschluss. Das erste Video nach dem Start lädt einmalig ohne Limit, damit der Stream schneller beginnt. 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.</small>
+          <small data-i18n="set_download_limit_help">Globales Limit für alle Downloads (Vorladen und Wiedergabe) in Mbit/s – wie die Angabe beim Internetanschluss. Das jeweils nächste Video lädt ohne Limit, weitere Vorladungen werden gedrosselt. 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.</small>
+        </label>
+        <label class="field">
+          <span data-i18n="set_mix_ondemand_label">Mix-Kanal On-Demand: Nachlauf ohne Zuschauer (Minuten, 5er-Schritte)</span>
+          <input id="set-mix-ondemand-min" name="mix_ondemand_minutes" type="number" min="5" max="1440" step="5">
+          <small data-i18n="set_mix_ondemand_help">Nur aktiv, wenn „Mix-Kanal On-Demand“ eingeschaltet ist: So viele Minuten läuft der Mix nach dem Trennen des letzten Zuschauers weiter, bevor er stoppt (einstellbar in 5-Minuten-Schritten).</small>
         </label>
         <label class="field">
           <span data-i18n="set_ondemand_label">On-Demand-Seitenkanäle: Nachlauf ohne Zuschauer (Sekunden)</span>
           <input id="set-ondemand-close" name="ondemand_close_after" type="number" min="5" max="3600" step="5">
-          <small data-i18n="set_ondemand_help">So lange laufen die On-Demand-Streams der einzelnen Seiten nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen. Der Mix-Kanal läuft dauerhaft live.</small>
+          <small data-i18n="set_ondemand_help">So lange laufen die On-Demand-Streams der einzelnen Seiten nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen.</small>
         </label>
         <div class="field checks">
-          <label class="check"><input id="set-mix" name="mix_enabled" type="checkbox"> <span data-i18n="chk_mix">Mix-Kanal aktiv (läuft dauerhaft live)</span></label>
+          <label class="check"><input id="set-mix" name="mix_enabled" type="checkbox"> <span data-i18n="chk_mix">Mix-Kanal aktiv</span></label>
+          <label class="check"><input id="set-mix-ondemand" name="mix_on_demand" type="checkbox"> <span data-i18n="chk_mix_ondemand">Mix-Kanal On-Demand (startet bei Zugriff, stoppt ohne Zuschauer)</span></label>
           <label class="check"><input id="set-preload" name="preload_enabled" type="checkbox"> <span data-i18n="chk_preload">Vorladen aktiv (Vorrat im Hintergrund aufbauen)</span></label>
           <label class="check"><input id="set-reencode" name="reencode_fallback" type="checkbox"> <span data-i18n="chk_reencode">Unbekannte Video-Codecs notfalls zu H.264 wandeln</span></label>
           <small><span data-i18n="rtsp_port_pre">Der RTSP-Port (</span><span id="set-port">8554</span><span data-i18n="rtsp_port_post">) wird im Container/Template festgelegt.</span></small>
@@ -218,6 +224,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=23"></script>
+  <script src="/static/app.js?v=24"></script>
 </body>
 </html>

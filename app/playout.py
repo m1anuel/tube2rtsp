@@ -2698,6 +2698,11 @@ class PreloadManager:
         s = self.store.settings
         if not s.get("preload_enabled", True):
             return 0
+        if s.get("mix_on_demand", True):
+            # Im On-Demand-Modus nur vorladen, solange der Mix tatsächlich läuft.
+            worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
+            if worker is None or not worker.is_running():
+                return 0
         try:
             return max(0, min(20, int(s.get("preload_count", 2) or 0)))
         except Exception:
@@ -3317,30 +3322,49 @@ class WorkerManager:
             "overridePublisher": True,
         }
 
-    def _ondemand_cfg(self) -> dict[str, Any]:
-        """On-Demand-Pfad für einzelne Seitenkanäle (startet bei RTSP-Zugriff, stoppt ohne Zuschauer)."""
-        close_after = max(5, min(3600, int(self.store.settings.get("ondemand_close_after", 120) or 120)))
+    def _ondemand_cfg(self, close_after: int | None = None) -> dict[str, Any]:
+        """On-Demand-Pfad (startet bei Zugriff, stoppt nach dem Nachlauf ohne Zuschauer)."""
+        if close_after is None:
+            close_after = max(5, min(3600, int(self.store.settings.get("ondemand_close_after", 120) or 120)))
         return {
             "source": "publisher",
             "runOnDemand": ONDEMAND_CMD,
             "runOnDemandRestart": False,
             "runOnDemandStartTimeout": "30s",
-            "runOnDemandCloseAfter": f"{close_after}s",
+            "runOnDemandCloseAfter": f"{int(close_after)}s",
             "overridePublisher": True,
         }
+
+    def _mix_path_cfg(self) -> dict[str, Any]:
+        """Mix-Pfad: On-Demand (einstellbarer Nachlauf in 5-Minuten-Schritten) oder dauerhaft live."""
+        if self.store.settings.get("mix_on_demand", True):
+            minutes = max(5, min(1440, int(self.store.settings.get("mix_ondemand_minutes", 5) or 5)))
+            return self._ondemand_cfg(close_after=minutes * 60)
+        return self._live_path_cfg()
 
     async def sync_paths(self) -> None:
         desired: dict[str, dict[str, Any]] = {}
         for site in self.store.enabled_sites():
             desired[site_path(site)] = self._ondemand_cfg()
         existing = set(await self.mtx.config_path_names())
-        await self.mtx.add_or_patch_path(MIX_STREAM, self._live_path_cfg())
+        await self.mtx.add_or_patch_path(MIX_STREAM, self._mix_path_cfg())
         for name, cfg in desired.items():
             await self.mtx.add_or_patch_path(name, cfg)
         for name in existing:
             if name.startswith(SITE_PATH_PREFIX) and name not in desired:
                 await self.mtx.delete_path(name)
         self._last_config_paths = set(desired)
+
+    async def apply_mix_mode(self) -> None:
+        """MediaMTX-Mix-Pfad an den On-Demand-Schalter anpassen."""
+        async with self._lock:
+            await self.mtx.add_or_patch_path(MIX_STREAM, self._mix_path_cfg())
+            if self.store.settings.get("mix_on_demand", True):
+                # Im On-Demand-Modus läuft der Mix nur bei Zugriff: laufenden Worker stoppen.
+                await self._stop_locked(self.workers.get(MIX_STREAM))
+                self._next_start.pop(MIX_STREAM, None)
+                self.preloader.kick()
+        self.kick()
 
     async def on_site_added(self, site: dict[str, Any]) -> None:
         async with self._lock:
@@ -3407,11 +3431,17 @@ class WorkerManager:
             for name, worker in list(self.workers.items()):
                 if worker.task is not None and worker.task.done():
                     self.workers.pop(name, None)
-            # Mix-Kanal: läuft dauerhaft live, solange er aktiviert ist
-            if not self.store.settings.get("mix_enabled", True):
-                await self._stop_locked(self.workers.get(MIX_STREAM))
+            mix_enabled = bool(self.store.settings.get("mix_enabled", True))
+            mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
+            worker = self.workers.get(MIX_STREAM)
+            if not mix_enabled:
+                await self._stop_locked(worker)
+            elif mix_on_demand:
+                # On-Demand: Mix-Worker wird nur bei Zugriff über ensure_on_demand() gestartet.
+                if worker is not None and not worker.is_running():
+                    self.workers.pop(MIX_STREAM, None)
+                    self.preloader.kick()
             else:
-                worker = self.workers.get(MIX_STREAM)
                 if (worker is None or not worker.is_running()) and now >= self._next_start.get(MIX_STREAM, 0.0):
                     self._start_locked(MIX_STREAM, "mix", None)
                     self._next_start[MIX_STREAM] = now + 3.0
@@ -3443,7 +3473,17 @@ class WorkerManager:
 
     # ------------------------------------------------------------------ Öffentliche Steuerung
     async def ensure_on_demand(self, path: str) -> StreamWorker:
-        """On-Demand-Seitenkanal starten (wird vom MediaMTX-runOnDemand-Helfer aufgerufen)."""
+        """On-Demand-Kanal starten (Mix oder Seitenkanal, via MediaMTX-runOnDemand-Helfer)."""
+        if path == MIX_STREAM:
+            if not self.store.settings.get("mix_enabled", True):
+                raise WorkerError("Mix-Kanal ist deaktiviert")
+            async with self._lock:
+                worker = self.workers.get(MIX_STREAM)
+                if worker is not None and worker.is_running():
+                    return worker
+                worker = self._start_locked(MIX_STREAM, "mix", None, on_demand=True)
+            self.preloader.kick()
+            return worker
         site = self.store.get_site_by_path(path)
         if not site:
             raise KeyError("Seite nicht gefunden")
@@ -3469,13 +3509,19 @@ class WorkerManager:
         return False
 
     async def stop_on_demand(self, path: str) -> bool:
-        if not path.startswith(SITE_PATH_PREFIX):
+        if path == MIX_STREAM:
+            if not self.store.settings.get("mix_on_demand", True):
+                return False
+        elif not path.startswith(SITE_PATH_PREFIX):
             return False
         async with self._lock:
             worker = self.workers.get(path)
             if worker is None:
                 return False
             await self._stop_locked(worker)
+        if path == MIX_STREAM:
+            self._next_start.pop(MIX_STREAM, None)
+            self.preloader.kick()
         return True
 
     async def restart_stream(self, name: str) -> bool:
@@ -3487,8 +3533,14 @@ class WorkerManager:
             if name == MIX_STREAM:
                 if not self.store.settings.get("mix_enabled", True):
                     return False
+                mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
+                if mix_on_demand and worker is None:
+                    # Im On-Demand-Modus startet der Mix nur bei einem Zugriff.
+                    return False
                 self._next_start.pop(MIX_STREAM, None)
-                self._start_locked(MIX_STREAM, "mix", None)
+                self._start_locked(MIX_STREAM, "mix", None, on_demand=mix_on_demand)
+                if mix_on_demand:
+                    self.preloader.kick()
                 return True
             site = self.store.get_site_by_path(name)
             if site and site.get("enabled", True):
@@ -3512,6 +3564,9 @@ class WorkerManager:
                 current_id = order[0]
             next_id = order[(order.index(current_id) + 1) % len(order)]
             next_site = self.store.get_site(next_id) or {}
+            mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
+            if mix_on_demand and (worker is None or not worker.is_running()):
+                return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht (On-Demand)."}
             if worker is not None and worker.is_running():
                 # Sanft umschalten: RTSP-Publisher bleibt verbunden, Zuschauer (z. B. VLC) müssen
                 # nicht neu verbinden.
@@ -3524,7 +3579,7 @@ class WorkerManager:
             await self._stop_locked(worker)
             self._next_start.pop(MIX_STREAM, None)
             if self.store.settings.get("mix_enabled", True):
-                self._start_locked(MIX_STREAM, "mix", None, start_site_id=next_id)
+                self._start_locked(MIX_STREAM, "mix", None, on_demand=mix_on_demand, start_site_id=next_id)
             return {"ok": True, "next_site_id": next_id, "next_site_name": next_site.get("name", next_id)}
 
     async def skip_to_next_video(self) -> dict[str, Any]:

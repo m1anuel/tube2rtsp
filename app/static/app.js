@@ -39,10 +39,13 @@
       set_preload_label: 'Videos vorladen (gesamt)',
       set_preload_help: 'So viele kommende Videos werden insgesamt vorbereitet – bereits fertige Folgevideos in der Mix-Warteschlange zählen mit. Sind genug Videos da, wird nichts weiter nachgeladen (0 = aus).',
       set_download_limit_label: 'Download-Geschwindigkeit max. (Mbit/s)',
-      set_download_limit_help: 'Globales Limit für alle Downloads (Vorladen und Wiedergabe) in Mbit/s – wie die Angabe beim Internetanschluss. Das erste Video nach dem Start lädt einmalig ohne Limit, damit der Stream schneller beginnt. 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.',
+      set_download_limit_help: 'Globales Limit für alle Downloads (Vorladen und Wiedergabe) in Mbit/s – wie die Angabe beim Internetanschluss. Das jeweils nächste Video lädt ohne Limit, weitere Vorladungen werden gedrosselt. 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.',
+      set_mix_ondemand_label: 'Mix-Kanal On-Demand: Nachlauf ohne Zuschauer (Minuten, 5er-Schritte)',
+      set_mix_ondemand_help: 'Nur aktiv, wenn „Mix-Kanal On-Demand“ eingeschaltet ist: So viele Minuten läuft der Mix nach dem Trennen des letzten Zuschauers weiter, bevor er stoppt (einstellbar in 5-Minuten-Schritten).',
       set_ondemand_label: 'On-Demand-Seitenkanäle: Nachlauf ohne Zuschauer (Sekunden)',
-      set_ondemand_help: 'So lange laufen die On-Demand-Streams der einzelnen Seiten nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen. Der Mix-Kanal läuft dauerhaft live.',
-      chk_mix: 'Mix-Kanal aktiv (läuft dauerhaft live)',
+      set_ondemand_help: 'So lange laufen die On-Demand-Streams der einzelnen Seiten nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen.',
+      chk_mix: 'Mix-Kanal aktiv',
+      chk_mix_ondemand: 'Mix-Kanal On-Demand (startet bei Zugriff, stoppt ohne Zuschauer)',
       chk_preload: 'Vorladen aktiv (Vorrat im Hintergrund aufbauen)',
       chk_reencode: 'Unbekannte Video-Codecs notfalls zu H.264 wandeln',
       rtsp_port_pre: 'Der RTSP-Port (',
@@ -71,6 +74,7 @@
       mix_pill_starting: 'startet …',
       mix_pill_error: 'Fehler',
       mix_pill_disabled: 'deaktiviert',
+      mix_pill_idle: 'On-Demand · bereit',
       mix_pill_wait_publisher: 'wartet auf Publisher',
       viewers_one: '1 Zuschauer',
       viewers_many: '{n} Zuschauer',
@@ -83,6 +87,10 @@
       mix_err_unknown: 'Unbekannter Fehler',
       mix_disabled_title: 'Mix-Kanal ist deaktiviert',
       mix_disabled_detail: 'In den Einstellungen „Mix-Kanal aktiv“ einschalten.',
+      mix_idle_title: 'Mix-Kanal ist im On-Demand-Modus',
+      mix_idle_detail: 'Startet automatisch bei RTSP-/HLS-Zugriff und stoppt nach {n} Minuten ohne Zuschauer.',
+      mix_idle_cycle: 'Wird beim Start des Mix-Kanals aufgebaut.',
+      mix_idle_restart_tip: 'Im On-Demand-Modus startet der Mix automatisch bei Zugriff',
       mix_stopped_title: 'Mix-Kanal ist gestoppt',
       mix_stopped_detail: 'Wird automatisch neu gestartet …',
       mix_loading_next: 'Lade nächstes Video …',
@@ -274,10 +282,13 @@
       set_preload_label: 'Videos to preload (total)',
       set_preload_help: 'Total number of upcoming videos prepared in advance; already finished videos in the mix queue count toward this total. Nothing extra is downloaded once enough videos are ready (0 = off).',
       set_download_limit_label: 'Max download speed (Mbit/s)',
-      set_download_limit_help: 'Global limit for all downloads (preload and playback) in Mbit/s, like your internet connection speed. The first video after startup loads once without limit so the stream starts faster. 0 = unlimited; parallel connections share the limit.',
+      set_download_limit_help: 'Global limit for all downloads (preload and playback) in Mbit/s, like your internet connection speed. The next video to be played always loads without limit; further preloads are throttled. 0 = unlimited; parallel connections share the limit.',
+      set_mix_ondemand_label: 'Mix channel on-demand: grace period without viewers (minutes, 5-minute steps)',
+      set_mix_ondemand_help: 'Only applies when “Mix channel on-demand” is enabled: how many minutes the mix keeps running after the last viewer disconnects before stopping (settable in 5-minute steps).',
       set_ondemand_label: 'On-demand site channels: grace period without viewers (seconds)',
-      set_ondemand_help: 'How long per-site on-demand streams keep running after the last viewer disconnects before stopping. The mix channel runs permanently live.',
-      chk_mix: 'Mix channel enabled (runs permanently live)',
+      set_ondemand_help: 'How long per-site on-demand streams keep running after the last viewer disconnects before stopping.',
+      chk_mix: 'Mix channel enabled',
+      chk_mix_ondemand: 'Mix channel on-demand (starts on access, stops without viewers)',
       chk_preload: 'Preload enabled (build pool in the background)',
       chk_reencode: 'Convert unknown video codecs to H.264 if needed',
       rtsp_port_pre: 'The RTSP port (',
@@ -306,6 +317,7 @@
       mix_pill_starting: 'starting …',
       mix_pill_error: 'Error',
       mix_pill_disabled: 'disabled',
+      mix_pill_idle: 'On-demand · ready',
       mix_pill_wait_publisher: 'waiting for publisher',
       viewers_one: '1 viewer',
       viewers_many: '{n} viewers',
@@ -318,6 +330,10 @@
       mix_err_unknown: 'Unknown error',
       mix_disabled_title: 'Mix channel is disabled',
       mix_disabled_detail: 'Enable “Mix channel enabled” in the settings.',
+      mix_idle_title: 'Mix channel is in on-demand mode',
+      mix_idle_detail: 'Starts automatically on RTSP/HLS access and stops after {n} minutes without viewers.',
+      mix_idle_cycle: 'Will be built when the mix channel starts.',
+      mix_idle_restart_tip: 'In on-demand mode the mix starts automatically on access',
       mix_stopped_title: 'Mix channel is stopped',
       mix_stopped_detail: 'Restarting automatically …',
       mix_loading_next: 'Loading next video …',
@@ -769,6 +785,7 @@
     if (status === 'playing') { pcls = 'pill-green'; ptext = t('mix_pill_playing'); }
     else if (status === 'starting') { pcls = 'pill-amber'; ptext = t('mix_pill_starting'); }
     else if (status === 'error') { pcls = 'pill-red'; ptext = t('mix_pill_error'); }
+    else if (status === 'idle') { pcls = 'pill-muted'; ptext = t('mix_pill_idle'); }
     else if (status === 'disabled' || enabled === false) { pcls = 'pill-muted'; ptext = t('mix_pill_disabled'); }
     if (status === 'playing' && mt.live === false) { pcls = 'pill-amber'; ptext = t('mix_pill_wait_publisher'); }
     pill.className = 'pill ' + pcls;
@@ -807,8 +824,9 @@
     }
     const restartBtn = $('#btn-mix-restart');
     if (restartBtn) {
-      restartBtn.disabled = enabled === false;
-      restartBtn.title = '';
+      const idleOnDemand = status === 'idle';
+      restartBtn.disabled = enabled === false || idleOnDemand;
+      restartBtn.title = idleOnDemand ? t('mix_idle_restart_tip') : '';
     }
 
     const titleEl = $('#mix-title');
@@ -861,6 +879,7 @@
       const pf = mt.prefetch;
       badgeEl.classList.add('hidden');
       metaEl.textContent = '';
+      let idleMode = false;
       if (status === 'error') {
         titleEl.textContent = t('mix_err_title');
         detailEl.textContent = mt.last_error || trBackend(mt.detail) || t('mix_err_unknown');
@@ -869,6 +888,12 @@
         titleEl.textContent = t('mix_disabled_title');
         detailEl.textContent = t('mix_disabled_detail');
         detailEl.classList.remove('error');
+      } else if (status === 'idle') {
+        const mins = (st.settings && st.settings.mix_ondemand_minutes) || 5;
+        titleEl.textContent = t('mix_idle_title');
+        detailEl.textContent = t('mix_idle_detail', { n: mins });
+        detailEl.classList.remove('error');
+        idleMode = true;
       } else if (status === 'stopped') {
         titleEl.textContent = t('mix_stopped_title');
         detailEl.textContent = t('mix_stopped_detail');
@@ -885,8 +910,14 @@
         }
         detailEl.classList.remove('error');
       }
-      titleEl.classList.add('loading');
-      bar.classList.add('active');
+      if (idleMode) {
+        titleEl.classList.remove('loading');
+        bar.classList.remove('active');
+        bar.style.width = '0%';
+      } else {
+        titleEl.classList.add('loading');
+        bar.classList.add('active');
+      }
       posEl.textContent = '0:00';
       durEl.textContent = '0:00';
     }
@@ -897,7 +928,7 @@
     if (!st.sites || st.sites.length === 0) {
       cycleEl.innerHTML = `<div class="cycle-text">${esc(t('cycle_no_sites'))}</div>`;
     } else if (!cyc || !cyc.sites || !cyc.sites.length) {
-      cycleEl.innerHTML = `<div class="cycle-text">${esc(t('cycle_no_active'))}</div>`;
+      cycleEl.innerHTML = `<div class="cycle-text">${esc(status === 'idle' ? t('mix_idle_cycle') : t('cycle_no_active'))}</div>`;
     } else {
       const chips = cyc.sites.map((s) => {
         const isCur = s.id === cyc.current_site_id;
@@ -1215,7 +1246,9 @@
     $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
     $('#set-ondemand-close').value = settings.ondemand_close_after ?? 120;
+    $('#set-mix-ondemand-min').value = settings.mix_ondemand_minutes ?? 5;
     $('#set-mix').checked = settings.mix_enabled !== false;
+    $('#set-mix-ondemand').checked = settings.mix_on_demand !== false;
     $('#set-preload').checked = settings.preload_enabled !== false;
     $('#set-reencode').checked = settings.reencode_fallback !== false;
     $('#set-port').textContent = settings.rtsp_port ?? 8554;
@@ -1231,7 +1264,9 @@
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
       ondemand_close_after: Math.max(5, Math.min(3600, Math.round((parseInt($('#set-ondemand-close').value, 10) || 120) / 5) * 5)),
+      mix_ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-mix-ondemand-min').value, 10) || 5) / 5) * 5)),
       mix_enabled: $('#set-mix').checked,
+      mix_on_demand: $('#set-mix-ondemand').checked,
       preload_enabled: $('#set-preload').checked,
       reencode_fallback: $('#set-reencode').checked,
     };
