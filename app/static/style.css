@@ -489,6 +489,18 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 }
 .mode-btn:focus-visible { outline: 2px solid rgba(196, 181, 253, 0.8); outline-offset: 2px; }
 .rotation-mode-toggle { display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 9px; }
+.lock-site-btn {
+  width: 100%; justify-content: flex-start; gap: 8px; white-space: normal;
+  text-align: left; line-height: 1.3; padding: 9px 11px;
+}
+.lock-site-btn .lock-dot {
+  width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none;
+}
+.lock-site-btn.is-locked {
+  background: rgba(168, 85, 247, 0.22); border-color: rgba(168, 85, 247, 0.55); color: #ede9fe;
+}
+.lock-site-btn.is-locked .lock-dot { background: #c084fc; box-shadow: 0 0 8px rgba(192, 132, 252, 0.8); }
+.lock-hint { display: block; margin-top: 7px; font-size: 0.75rem; color: var(--faint); overflow-wrap: anywhere; }
 .rotation-mode-toggle .mode-btn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 34px; height: 34px; min-height: 34px; padding: 0; border-radius: 9px;

@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=35">
+  <link rel="stylesheet" href="/static/style.css?v=36">
 </head>
 <body>
   <header class="topbar">
@@ -104,8 +104,11 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
               </button>
             </div>
-            <div class="label" data-i18n="mix_rotation">Rotation</div>
-            <div id="mix-cycle" class="cycle">–</div>
+            <button id="btn-mix-lock-site" class="btn lock-site-btn" type="button">
+              <span class="lock-dot" aria-hidden="true"></span>
+              <span id="mix-lock-label">Stream ab jetzt nur von dieser Seite</span>
+            </button>
+            <small id="mix-lock-hint" class="lock-hint"></small>
           </div>
         </div>
         <div id="mix-playlist-card" class="mix-playlist-card">
@@ -247,6 +250,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=46"></script>
+  <script src="/static/app.js?v=47"></script>
 </body>
 </html>

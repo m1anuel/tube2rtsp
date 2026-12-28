@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.38.3"
+APP_VERSION = "1.39.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -332,6 +332,11 @@ async def build_status() -> dict[str, Any]:
     if preload_total > 0:
         upcoming = upcoming[:preload_total]
     mix_status["upcoming"] = upcoming
+    locked_sid = manager.mix_locked_site_id()
+    mix_status["locked_site_id"] = locked_sid
+    mix_status["locked_site_name"] = (
+        (store.get_site(locked_sid) or {}).get("name", "") if locked_sid else ""
+    )
     cur_mix = mix_status.get("current")
     if isinstance(cur_mix, dict):
         cur_mix["has_thumb"] = thumb_exists(str(cur_mix.get("uid") or ""))
@@ -749,6 +754,16 @@ async def api_mix_seek(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     res = await app.state.manager.seek_current(position)
     if not res.get("ok"):
         raise HTTPException(status_code=409, detail=res.get("detail") or "Spulen nicht möglich")
+    return res
+
+
+@app.post("/api/mix/lock-site")
+async def api_mix_lock_site(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    raw_site = body.get("site_id")
+    site_id = str(raw_site) if raw_site else None
+    res = await app.state.manager.lock_mix_site(site_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("detail") or "Seiten-Lock nicht möglich")
     return res
 
 

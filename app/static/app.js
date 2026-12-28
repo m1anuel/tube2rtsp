@@ -23,6 +23,13 @@
       pl_play_title: 'Dieses Video als Nächstes abspielen',
       toast_play_selected: 'Spiele „{title}“ als Nächstes.',
       mix_up_next: 'Danach',
+      lock_site_button: 'Stream ab jetzt nur von dieser Seite',
+      lock_site_unlock: 'Nur {site} – klicken zum Aufheben',
+      lock_site_hint: 'Aktuell: {site}',
+      lock_site_active_hint: 'Stream läuft nur noch von {site}',
+      lock_site_no_site: 'Erst Stream starten',
+      toast_lock_site: 'Stream ab jetzt nur von {site}.',
+      toast_unlock_site: 'Seitenrotation wieder aktiv.',
       hint_passthrough: 'Pass-through: Video wird nicht neu kodiert, Ton auf einheitliche Lautheit normalisiert (AAC).',
       sites_title: 'Seiten',
       sites_sub: 'Reihenfolge = Rotation im Mix. Jede aktive Seite bekommt zusätzlich einen eigenen On-Demand-Stream (startet bei RTSP-Zugriff).',
@@ -281,6 +288,13 @@
       pl_play_title: 'Play this video next',
       toast_play_selected: 'Playing “{title}” next.',
       mix_up_next: 'Up next',
+      lock_site_button: 'Stream from now on only from this site',
+      lock_site_unlock: 'Only {site} – click to release',
+      lock_site_hint: 'Current: {site}',
+      lock_site_active_hint: 'Stream runs only from {site}',
+      lock_site_no_site: 'Start stream first',
+      toast_lock_site: 'Stream from now on only from {site}.',
+      toast_unlock_site: 'Site rotation active again.',
       hint_passthrough: 'Pass-through: video is not re-encoded, audio is normalized to consistent loudness (AAC).',
       sites_title: 'Sites',
       sites_sub: 'Order = rotation in the mix. Every enabled site also gets its own on-demand stream (starts on RTSP access).',
@@ -1009,24 +1023,28 @@
       durEl.textContent = '0:00';
     }
 
-    // Rotation
-    const cycleEl = $('#mix-cycle');
-    const cyc = mt.cycle;
-    if (!st.sites || st.sites.length === 0) {
-      cycleEl.innerHTML = `<div class="cycle-text">${esc(t('cycle_no_sites'))}</div>`;
-    } else if (!cyc || !cyc.sites || !cyc.sites.length) {
-      cycleEl.innerHTML = `<div class="cycle-text">${esc(status === 'idle' ? t('mix_idle_cycle') : t('cycle_no_active'))}</div>`;
-    } else {
-      const chips = cyc.sites.map((s) => {
-        const isCur = s.id === cyc.current_site_id;
-        const tip = isCur ? t('cycle_chip_current') : t('cycle_chip_switch', { name: s.name });
-        return `<button type="button" class="cycle-chip ${isCur ? 'current' : ''}" data-cycle-site="${esc(s.id)}" title="${esc(tip)}" aria-label="${esc(tip)}">${esc(s.name)}</button>`;
-      }).join('');
-      const idx = cyc.sites.findIndex((s) => s.id === cyc.current_site_id);
-      let txt = esc(t('cycle_page', { idx: idx + 1, total: cyc.sites.length, name: cyc.current_site_name, v: cyc.videos_on_site, limit: cyc.limit }));
-      if (cyc.videos_on_site >= cyc.limit) txt += esc(t('cycle_switch_after'));
-      if (((st.settings && st.settings.site_rotation_mode) || 'order') === 'random') txt += esc(t('cycle_random'));
-      cycleEl.innerHTML = `<div class="cycle-chips">${chips}</div><div class="cycle-text">${txt}</div>`;
+    // Nur diese Seite (Seiten-Lock statt Rotationsfeld)
+    const lockBtn = $('#btn-mix-lock-site');
+    const lockLabel = $('#mix-lock-label');
+    const lockHint = $('#mix-lock-hint');
+    if (lockBtn && lockLabel && lockHint) {
+      const cyc = mt.cycle || {};
+      const lockedId = mt.locked_site_id || '';
+      const lockedName = mt.locked_site_name || cyc.current_site_name || '';
+      const curSiteId = (cur && cur.site_id) || cyc.current_site_id || '';
+      const curSiteName = (cur && cur.site_name) || cyc.current_site_name || '';
+      const siteName = lockedId ? lockedName : curSiteName;
+      lockBtn.classList.toggle('is-locked', !!lockedId);
+      lockBtn.disabled = enabled === false || (!lockedId && !curSiteId);
+      lockLabel.textContent = lockedId
+        ? t('lock_site_unlock', { site: siteName || '–' })
+        : t('lock_site_button');
+      lockHint.textContent = lockedId
+        ? t('lock_site_active_hint', { site: siteName || '–' })
+        : (curSiteName ? t('lock_site_hint', { site: curSiteName }) : t('lock_site_no_site'));
+      lockBtn.title = lockLabel.textContent;
+      lockBtn.setAttribute('aria-label', lockLabel.textContent);
+      lockBtn.setAttribute('aria-pressed', lockedId ? 'true' : 'false');
     }
 
     // Playlist unter „Läuft gerade“: Nächstes + Danach in einer Liste
@@ -2076,15 +2094,23 @@
     $$('.lang-switch button').forEach((btn) => {
       btn.addEventListener('click', () => setLanguage(btn.dataset.lang));
     });
-    $('#mix-cycle').addEventListener('click', async (e) => {
-      const chip = e.target.closest('.cycle-chip[data-cycle-site]');
-      if (!chip || chip.classList.contains('current')) return;
-      const siteId = chip.dataset.cycleSite;
+    $('#btn-mix-lock-site').addEventListener('click', async () => {
+      const btn = $('#btn-mix-lock-site');
+      if (!btn || btn.disabled) return;
+      const mt = (S.status && S.status.mix) || {};
+      const locked = !!mt.locked_site_id;
+      let siteId = null;
+      if (!locked) {
+        const cyc = mt.cycle || {};
+        siteId = (mt.current && mt.current.site_id) || cyc.current_site_id || '';
+        if (!siteId) return;
+      }
       try {
-        const res = await api('/api/mix/site', { method: 'POST', body: JSON.stringify({ site_id: siteId }) });
-        if (!res.unchanged) toast(t('toast_switch_site', { name: res.site_name || '' }));
+        const res = await api('/api/mix/lock-site', { method: 'POST', body: JSON.stringify({ site_id: siteId }) });
+        toast(locked ? t('toast_unlock_site') : t('toast_lock_site', { site: res.locked_site_name || '' }));
         S.lastSitesSig = '';
         await refreshStatus();
+        refreshBurst();
       } catch (err) { toast(err.message, true); }
     });
     document.addEventListener('click', (e) => {

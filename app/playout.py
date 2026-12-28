@@ -681,6 +681,7 @@ class StreamWorker:
         self.next_offset = 0.0
         self.held: set[str] = set()
         self._preparing_uid: str | None = None   # gerade vom Producer gepicktes/vorbereitetes Video
+        self._preparing_site_id: str | None = None
         self.failed_attempts = 0
         self.mix_site_id: str | None = None
         self.mix_videos_on_site = 0
@@ -862,6 +863,42 @@ class StreamWorker:
             self.name,
         )
         return True
+
+    def apply_site_lock(self, site_id: str | None) -> None:
+        """Nur noch Videos dieser Seite spielen (bzw. Lock aufheben)."""
+        if self.kind != "mix":
+            return
+        if site_id:
+            self.mix_site_id = site_id
+            self.mix_videos_on_site = 0
+        # Wartende Segmente anderer Seiten verwerfen; gleiche Seite behalten.
+        kept: list[Segment] = []
+        while True:
+            try:
+                qseg = self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            real = not qseg.info.get("system") and not qseg.info.get("repeat_copy")
+            if site_id and real and str(qseg.info.get("site_id") or "") == site_id:
+                kept.append(qseg)
+            elif real and not site_id:
+                kept.append(qseg)
+            elif real:
+                self._drop_segment(qseg, remember_snap=False)
+            else:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(qseg.ts_path)
+        for seg in kept:
+            self.queue.put_nowait(seg)
+        self.pending_infos.clear()
+        for seg in kept:
+            self.pending_infos.append(dict(seg.info))
+        if site_id and self._preparing_uid:
+            ent = self.manager.preloader.entries.get(self._preparing_uid)
+            prep_site = ent.site_id if ent is not None else self._preparing_site_id
+            if prep_site and prep_site != site_id:
+                self._switch_req_event.set()
+        self._set_prefetch(None)
 
     def request_next_site(self, site_id: str) -> None:
         """Mix-Stream auf die nächste Seite umschalten.
@@ -1964,6 +2001,7 @@ class StreamWorker:
     async def _producer_loop(self) -> None:
         while not self.stop_event.is_set():
             self._preparing_uid = None
+            self._preparing_site_id = None
             if self.skip_event.is_set():
                 await self._apply_switch()
                 continue
@@ -2012,6 +2050,7 @@ class StreamWorker:
                 continue
             if item is not None:
                 self._preparing_uid = item.uid
+                self._preparing_site_id = item.site_id
             if item is not None and self.kind == "mix":
                 self._pick_seq += 1
                 self._pick_snapshots[item.uid] = (self._pick_seq, prev_site, prev_count)
@@ -2069,6 +2108,10 @@ class StreamWorker:
                         break
                     if (self._switch_pending and self._switch_mode == "jump"
                             and self._jump_uid and item.uid != self._jump_uid):
+                        req_only = True
+                        break
+                    locked_site = self.manager.mix_locked_site_id() if self.kind == "mix" else None
+                    if locked_site and item.site_id != locked_site:
                         req_only = True
                         break
                     req_task = asyncio.create_task(self._switch_req_event.wait())
@@ -2331,6 +2374,18 @@ class StreamWorker:
             return None
         by_id = {s["id"]: s for s in sites}
         order = [s["id"] for s in sites]
+        locked = self.manager.mix_locked_site_id() if self.kind == "mix" else None
+        if locked and locked in by_id:
+            self.mix_site_id = locked
+            site = by_id[locked]
+            limit = self.store.videos_before_site_switch()
+            self._update_cycle(by_id, order, site, limit)
+            item = await self.manager.pick_for_site(site)
+            if item is not None:
+                self.mix_videos_on_site = min(limit, self.mix_videos_on_site + 1)
+                self._update_cycle(by_id, order, site, limit)
+                return item
+            return None
         if self.mix_site_id not in by_id:
             if self.start_site_id in by_id:
                 self.mix_site_id = self.start_site_id
@@ -3506,6 +3561,10 @@ class PreloadManager:
         if worker is not None and worker.kind == "mix":
             site_id = worker.mix_site_id
             on_site = worker.mix_videos_on_site
+        if self.manager is not None:
+            locked = self.manager.mix_locked_site_id()
+            if locked and locked in by_id:
+                return [by_id[locked]] * count
         if site_id not in by_id:
             site_id = (self.manager.rotation_start_site(order)
                        if self.manager is not None else order[0])
@@ -4173,6 +4232,7 @@ class WorkerManager:
         self._mix_idle_task: asyncio.Task | None = None
         self._mix_idle_since: float | None = None
         self._mix_user_stopped = False
+        self._mix_locked_site_id: str | None = None
         self._mix_random_start: str | None = None
         self._rotation_order: list[str] = []
         self._rotation_order_key: tuple[str, ...] = ()
@@ -4247,10 +4307,23 @@ class WorkerManager:
         idx = base.index(current_id)
         return base[idx:] + base[:idx]
 
+    def mix_locked_site_id(self) -> str | None:
+        sid = self._mix_locked_site_id
+        if not sid:
+            return None
+        site = self.store.get_site(sid)
+        if not site or not site.get("enabled", True):
+            self._mix_locked_site_id = None
+            return None
+        return sid
+
     def rotation_start_site(self, order: list[str]) -> str:
         """Startseite der Mix-Rotation: bei Zufall die erste Seite der gemischten Runde."""
         if not order:
             return ""
+        locked = self.mix_locked_site_id()
+        if locked and locked in order:
+            return locked
         mode = str(self.store.settings.get("site_rotation_mode", "order"))
         if mode != "random":
             self._mix_random_start = None
@@ -4447,6 +4520,8 @@ class WorkerManager:
         self.kick()
 
     async def on_site_updated(self, site: dict[str, Any], old_slug: str | None, restart_worker: bool = False) -> None:
+        if self._mix_locked_site_id == site.get("id") and not site.get("enabled", True):
+            self._mix_locked_site_id = None
         new_path = site_path(site)
         old_path = f"{SITE_PATH_PREFIX}{old_slug}" if old_slug else new_path
         async with self._lock:
@@ -4469,6 +4544,8 @@ class WorkerManager:
         self.kick()
 
     async def on_site_deleted(self, site: dict[str, Any]) -> None:
+        if self._mix_locked_site_id == site.get("id"):
+            self._mix_locked_site_id = None
         path = site_path(site)
         async with self._lock:
             await self._stop_locked(self.workers.get(path))
@@ -4808,6 +4885,31 @@ class WorkerManager:
             res["skipped"] = skipped
             res["skipped_count"] = len(skipped)
             return res
+
+    async def lock_mix_site(self, site_id: str | None) -> dict[str, Any]:
+        """Mix-Kanal ab jetzt nur von dieser Seite streamen (None = Lock aufheben)."""
+        async with self._lock:
+            if site_id:
+                site = self.store.get_site(site_id)
+                if not site or not site.get("enabled", True):
+                    return {"ok": False, "detail": "Seite nicht gefunden oder deaktiviert."}
+                self._mix_locked_site_id = site_id
+                worker = self.workers.get(MIX_STREAM)
+                if worker is not None and worker.is_running():
+                    worker.apply_site_lock(site_id)
+                self.preloader.kick()
+                log.info("[mix] Stream ab jetzt nur von Seite %s", site.get("name", site_id))
+                return {
+                    "ok": True, "locked_site_id": site_id,
+                    "locked_site_name": site.get("name", site_id),
+                }
+            self._mix_locked_site_id = None
+            worker = self.workers.get(MIX_STREAM)
+            if worker is not None and worker.is_running():
+                worker.apply_site_lock(None)
+            self.preloader.kick()
+            log.info("[mix] Seiten-Lock aufgehoben – Rotation wieder aktiv")
+            return {"ok": True, "locked_site_id": None, "locked_site_name": ""}
 
     async def start_mix(self) -> dict[str, Any]:
         """Play: Mix starten bzw. aus der Pause fortsetzen."""
