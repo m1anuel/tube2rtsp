@@ -204,7 +204,6 @@ class ConfigStore:
             "base_url": str(raw.get("base_url") or "").strip().rstrip("/"),
             "sort": str(raw.get("sort") or "").strip(),
             "count_before_switch": clamp_int(raw.get("count_before_switch", 3), 1, 999, 3),
-            "duration_filter": bool(raw.get("duration_filter", True)),
             "order": clamp_int(raw.get("order", 0), 0, 100000, 0),
             "config": raw.get("config") if isinstance(raw.get("config"), dict) else {},
         }
@@ -242,7 +241,7 @@ class ConfigStore:
         if not site:
             raise KeyError("Seite nicht gefunden")
         old_slug = site["slug"]
-        for key in ("name", "slug", "adapter", "enabled", "base_url", "sort", "count_before_switch", "duration_filter", "config"):
+        for key in ("name", "slug", "adapter", "enabled", "base_url", "sort", "count_before_switch", "config"):
             if key in patch:
                 site[key] = patch[key]
         # Sauber nachreinigen, ohne die ID zu verlieren

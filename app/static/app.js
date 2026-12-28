@@ -184,7 +184,6 @@
       site_waiting_next: 'Warte auf nächstes Video …',
       site_no_viewers: 'Kein Zuschauer verbunden',
       parts_history: 'Verlauf: {n}',
-      parts_duration_filter_off: 'Dauerfilter: aus',
       parts_list_page: 'Liste: Seite {n}',
       parts_queued: '{n} vorgemerkt',
       parts_failed: 'Fehler: {n}',
@@ -258,8 +257,6 @@
       form_count_help: 'Nur für den Mix; der eigene Seiten-Stream spielt nur diese Seite.',
       form_active: 'Aktiv',
       form_active_check: 'Im Mix &amp; als eigener Kanal',
-      form_duration_filter_check: 'Mindest-/Maximaldauer für diese Seite anwenden',
-      form_duration_filter_help: 'Wenn deaktiviert, werden die globalen Einstellungen für Mindest- und Maximaldauer bei dieser Seite ignoriert (z. B. für kurze Clips).',
       form_base_help_builtin: 'Für diese Seite i. d. R. unverändert.',
       form_base_help_other: 'Für relative Links, Referer-Header und Platzhalter {base}.',
       modal_edit_title: 'Seite bearbeiten',
@@ -463,7 +460,6 @@
       site_waiting_next: 'Waiting for next video …',
       site_no_viewers: 'No viewers connected',
       parts_history: 'History: {n}',
-      parts_duration_filter_off: 'Duration filter: off',
       parts_list_page: 'List: page {n}',
       parts_queued: '{n} queued',
       parts_failed: 'Errors: {n}',
@@ -537,8 +533,6 @@
       form_count_help: 'Mix only; the site’s own stream plays this site only.',
       form_active: 'Active',
       form_active_check: 'In mix &amp; as own channel',
-      form_duration_filter_check: 'Apply minimum/maximum duration to this site',
-      form_duration_filter_help: 'When unchecked, the global minimum and maximum duration settings are ignored for this site (e.g. for short clips).',
       form_base_help_builtin: 'Usually unchanged for this site.',
       form_base_help_other: 'For relative links, referer header and {base} placeholders.',
       modal_edit_title: 'Edit site',
@@ -1482,7 +1476,6 @@
 
       const parts = [];
       parts.push(t('parts_history', { n: rt.history_count ?? 0 }));
-      if (s.duration_filter === false) parts.push(t('parts_duration_filter_off'));
       parts.push(t('parts_list_page', { n: rt.next_page ?? 1 }));
       parts.push(t('parts_queued', { n: rt.queued ?? 0 }));
       if (rt.failed_count) parts.push(t('parts_failed', { n: rt.failed_count }));
@@ -1729,7 +1722,6 @@
       const m = {
         mode: 'edit', siteId: existing.id, name: existing.name || '', slug: existing.slug || '',
         adapter: existing.adapter, base_url: existing.base_url || '', enabled: !!existing.enabled,
-        duration_filter: existing.duration_filter !== false,
         sort: existing.sort || '', count_before_switch: existing.count_before_switch ?? 3,
         config: deepCopy(existing.config || {}), testResult: null, templateKey: 'custom', sortIndex: 0,
       };
@@ -1746,7 +1738,7 @@
     const m = {
       mode: 'add', siteId: null, name: '', slug: '', adapter,
       base_url: info.builtin ? (info.base_url || '') : '',
-      enabled: true, duration_filter: true, sort: info.builtin ? (info.default_sort || '') : '',
+      enabled: true, sort: info.builtin ? (info.default_sort || '') : '',
       count_before_switch: 3, config: {}, testResult: null,
       templateKey: 'wptube', sortIndex: 0,
     };
@@ -1922,12 +1914,6 @@
         ${sortField}
         <div class="field"><span>${esc(t('form_active'))}</span><label class="check" style="padding-top:6px"><input type="checkbox" data-mfield="enabled" ${m.enabled ? 'checked' : ''}> <span>${t('form_active_check')}</span></label></div>
       </div>
-      <div class="form-row">
-        <div class="field span2">
-          <label class="check"><input type="checkbox" data-mfield="duration_filter" ${m.duration_filter !== false ? 'checked' : ''}> <span>${esc(t('form_duration_filter_check'))}</span></label>
-          <small>${esc(t('form_duration_filter_help'))}</small>
-        </div>
-      </div>
       ${adapterFields}
       <div class="test-box ${m.testResult ? 'show' : ''}">${renderTestResult(m.testResult)}</div>`;
   }
@@ -2001,7 +1987,6 @@
       adapter: m.adapter,
       base_url: String(m.base_url || '').trim(),
       enabled: !!m.enabled,
-      duration_filter: m.duration_filter !== false,
       sort,
       config,
     };
@@ -2027,7 +2012,6 @@
         return;
       }
       if (f === 'enabled') { m.enabled = t.checked; return; }
-      if (f === 'duration_filter') { m.duration_filter = t.checked; return; }
       if (f === 'ytdlp_impersonate') { m.config.ytdlp_impersonate = t.checked; return; }
       if (f === 'impersonate') { m.config.impersonate = t.checked ? 'chrome' : ''; return; }
       if (f === 'sortIndex') { if (e.type === 'change') m.sortIndex = parseInt(t.value, 10) || 0; return; }

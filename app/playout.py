@@ -3239,13 +3239,12 @@ class StreamWorker:
             src_duration = float((probe.get("format") or {}).get("duration") or vstream.get("duration") or 0.0)
         except Exception:
             src_duration = 0.0
-        filter_on = self.scheduler.duration_filter_enabled(item.site_id)
-        min_seconds = self.scheduler.min_video_seconds() if filter_on else 0.0
+        min_seconds = self.scheduler.min_video_seconds()
         if min_seconds > 0 and 0 < src_duration < min_seconds - 0.5:
             raise VideoTooShort(
                 f"zu kurz ({int(round(src_duration))} s < Mindestdauer {int(round(min_seconds))} s)"
             )
-        max_seconds = self.scheduler.max_video_seconds() if filter_on else 0.0
+        max_seconds = self.scheduler.max_video_seconds()
         if max_seconds > 0 and 0 < src_duration and src_duration > max_seconds + 0.5:
             raise VideoTooLong(
                 f"zu lang ({int(round(src_duration))} s > Maximaldauer {int(round(max_seconds))} s)"
@@ -3884,13 +3883,12 @@ class PreloadManager:
                 actual_dur = float((probe.get("format") or {}).get("duration") or v.get("duration") or 0.0)
             except Exception:
                 actual_dur = 0.0
-            filter_on = self.scheduler.duration_filter_enabled(item.site_id)
-            min_seconds = self.scheduler.min_video_seconds() if filter_on else 0.0
+            min_seconds = self.scheduler.min_video_seconds()
             if min_seconds > 0 and 0 < actual_dur < min_seconds - 0.5:
                 raise VideoTooShort(
                     f"zu kurz ({int(round(actual_dur))} s < Mindestdauer {int(round(min_seconds))} s)"
                 )
-            max_seconds = self.scheduler.max_video_seconds() if filter_on else 0.0
+            max_seconds = self.scheduler.max_video_seconds()
             if max_seconds > 0 and 0 < actual_dur and actual_dur > max_seconds + 0.5:
                 raise VideoTooLong(
                     f"zu lang ({int(round(actual_dur))} s > Maximaldauer {int(round(max_seconds))} s)"
