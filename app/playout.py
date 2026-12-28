@@ -3444,29 +3444,50 @@ class PreloadManager:
             self.entries[item.uid] = entry
             have[sid] = have.get(sid, 0) + 1
             needed[sid] -= 1
-        # Downloads starten: pro Seite läuft höchstens ein aktiver Download; sobald
-        # dieser fertig geladen ist und nur noch bearbeitet wird (processing), startet
-        # der nächste Download derselben Seite.
-        for sid, q in list(self.queues.items()):
-            active_dl = any(
-                e.state == "preparing" and not e.processing
-                for e in q
-                if not e.claimed and not e.in_use
-            )
-            if active_dl:
-                continue
-            for entry in q:
-                if entry.claimed or entry.in_use or entry.state != "waiting":
+        # Downloads one-by-one in Playlist-/Rotationsreihenfolge: global läuft höchstens
+        # ein aktiver Download gleichzeitig. Sobald dieser fertig geladen ist und nur
+        # noch bearbeitet wird (processing), startet bereits der nächste Download –
+        # Bearbeitung und nächster Download überlappen sich also.
+        active_dl = any(
+            e.state == "preparing" and not e.processing and not e.claimed
+            for e in self.entries.values()
+        )
+        if not active_dl:
+            started = False
+            for site in plan:
+                sid = site["id"]
+                q = self.queues.get(sid)
+                if not q:
                     continue
-                site_obj = self.store.get_site(sid) or {
-                    "id": sid, "slug": sid, "name": sid, "adapter": "", "base_url": "", "config": {},
-                }
-                entry.state = "preparing"
-                entry.detail = "Starte …"
-                entry.task = asyncio.create_task(
-                    self._prepare_entry(entry, {**site_obj}), name=f"preload-{sid}-{entry.item.id}",
-                )
-                break
+                for entry in q:
+                    if entry.claimed or entry.in_use or entry.state != "waiting":
+                        continue
+                    site_obj = self.store.get_site(sid) or {
+                        "id": sid, "slug": sid, "name": sid, "adapter": "", "base_url": "", "config": {},
+                    }
+                    entry.state = "preparing"
+                    entry.detail = "Starte …"
+                    entry.task = asyncio.create_task(
+                        self._prepare_entry(entry, {**site_obj}), name=f"preload-{sid}-{entry.item.id}",
+                    )
+                    started = True
+                    break
+                if started:
+                    break
+            if not started:
+                for entry in self.entries.values():
+                    if entry.claimed or entry.in_use or entry.state != "waiting":
+                        continue
+                    sid = entry.site_id
+                    site_obj = self.store.get_site(sid) or {
+                        "id": sid, "slug": sid, "name": sid, "adapter": "", "base_url": "", "config": {},
+                    }
+                    entry.state = "preparing"
+                    entry.detail = "Starte …"
+                    entry.task = asyncio.create_task(
+                        self._prepare_entry(entry, {**site_obj}), name=f"preload-{sid}-{entry.item.id}",
+                    )
+                    break
         # Genau das nächste kommende Video (nur wenn kein fertiges Folgevideo in der
         # Mix-Warteschlange liegt) lädt ohne Limit; alle weiteren Vorladungen gedrosselt.
         self._assign_priority(plan)
