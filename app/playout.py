@@ -1007,8 +1007,16 @@ class StreamWorker:
         self._switch_pending = False
         self._switching = True
         self._switch_ack.clear()
-        self.skip_event.set()
+        if self._pause_info is not None:
+            pinfo = dict(self._pause_info)
+            pinfo["started_at"] = time.time()
+            pinfo["play_from"] = round(self._pause_position, 2)
+            self._pause_info = pinfo
+            self.state["current"] = pinfo
+            self.state["position"] = round(self._pause_position, 2)
+        self.state["status"] = "starting"
         self.state["detail"] = "Setze Wiedergabe fort …"
+        self.skip_event.set()
         log.info("[%s] Wiedergabe fortsetzen bei %s", self.name, fmt_duration(self._pause_position))
         return True, ""
 
@@ -1387,12 +1395,21 @@ class StreamWorker:
         )
         self._repeat_ctl.set()
 
-    async def _send_file(self, path: str | Path, allow_switch_abort: bool = False) -> bool:
+    async def _send_file(
+        self, path: str | Path, allow_switch_abort: bool = False, pace_duration: float = 0.0,
+    ) -> bool:
         proc = self.proc
         if proc is None or proc.stdin is None:
             return False
         try:
             with open(path, "rb") as fh:
+                total_size = 0
+                if pace_duration > 0:
+                    with contextlib.suppress(OSError):
+                        total_size = os.path.getsize(path)
+                started = time.monotonic()
+                sent = 0
+                read_size = 8192 if pace_duration > 0 and total_size > 0 else CHUNK
                 while True:
                     if self.stop_event.is_set():
                         return False
@@ -1402,11 +1419,25 @@ class StreamWorker:
                         raise SegmentSeekAborted()
                     if self._pause_req:
                         raise SegmentPauseAborted()
-                    chunk = fh.read(CHUNK)
+                    chunk = fh.read(read_size)
                     if not chunk:
                         break
                     proc.stdin.write(chunk)
                     await proc.stdin.drain()
+                    sent += len(chunk)
+                    if pace_duration > 0 and total_size > 0:
+                        # Pause-Slates nahe Echtzeit senden, damit beim Fortsetzen nicht
+                        # mehrere Sekunden Slate-Daten im Pipe-Puffer hängen.
+                        target = pace_duration * (sent / total_size) * 1.02
+                        while True:
+                            if self.stop_event.is_set():
+                                return False
+                            if allow_switch_abort and self.skip_event.is_set():
+                                raise SegmentSwitchAborted()
+                            remain = target - (time.monotonic() - started)
+                            if remain <= 0:
+                                break
+                            await asyncio.sleep(min(remain, 0.1))
             return not self.stop_event.is_set()
         except SegmentSwitchAborted:
             raise
@@ -1436,7 +1467,7 @@ class StreamWorker:
                 continue
             self._writing_seg = seg
             try:
-                await self._send_file(seg.ts_path, allow_switch_abort=True)
+                await self._send_file(seg.ts_path, allow_switch_abort=True, pace_duration=float(seg.duration))
             except SegmentSwitchAborted:
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(seg.ts_path)
