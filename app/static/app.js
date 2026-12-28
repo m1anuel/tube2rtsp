@@ -27,7 +27,7 @@
       lock_site_unlock: 'Nur {site} – klicken zum Aufheben',
       lock_site_hint: 'Aktuell: {site}',
       lock_site_active_hint: 'Stream läuft nur noch von {site}',
-      lock_site_no_site: 'Erst Stream starten',
+      lock_site_no_site: 'Oder Seite unten auswählen',
       toast_lock_site: 'Stream ab jetzt nur von {site}.',
       toast_unlock_site: 'Seitenrotation wieder aktiv.',
       hint_passthrough: 'Pass-through: Video wird nicht neu kodiert, Ton auf einheitliche Lautheit normalisiert (AAC).',
@@ -292,7 +292,7 @@
       lock_site_unlock: 'Only {site} – click to release',
       lock_site_hint: 'Current: {site}',
       lock_site_active_hint: 'Stream runs only from {site}',
-      lock_site_no_site: 'Start stream first',
+      lock_site_no_site: 'Or choose a site below',
       toast_lock_site: 'Stream from now on only from {site}.',
       toast_unlock_site: 'Site rotation active again.',
       hint_passthrough: 'Pass-through: video is not re-encoded, audio is normalized to consistent loudness (AAC).',
@@ -1045,6 +1045,15 @@
       lockBtn.title = lockLabel.textContent;
       lockBtn.setAttribute('aria-label', lockLabel.textContent);
       lockBtn.setAttribute('aria-pressed', lockedId ? 'true' : 'false');
+      const sitesEl = $('#mix-lock-sites');
+      if (sitesEl) {
+        const allSites = (st.sites || []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        sitesEl.innerHTML = allSites.map((site) => {
+          const active = lockedId && site.id === lockedId;
+          const current = !lockedId && curSiteId && site.id === curSiteId;
+          return `<button type="button" class="lock-site-chip${active ? ' active' : ''}${current ? ' current' : ''}" data-lock-site="${esc(site.id)}" ${site.enabled === false ? 'disabled' : ''} aria-pressed="${active ? 'true' : 'false'}">${esc(site.name)}</button>`;
+        }).join('');
+      }
     }
 
     // Playlist unter „Läuft gerade“: Nächstes + Danach in einer Liste
@@ -2093,6 +2102,18 @@
     });
     $$('.lang-switch button').forEach((btn) => {
       btn.addEventListener('click', () => setLanguage(btn.dataset.lang));
+    });
+    $('#mix-lock-sites').addEventListener('click', async (e) => {
+      const chip = e.target.closest('.lock-site-chip[data-lock-site]');
+      if (!chip || chip.disabled) return;
+      const siteId = chip.dataset.lockSite;
+      try {
+        const res = await api('/api/mix/lock-site', { method: 'POST', body: JSON.stringify({ site_id: siteId }) });
+        toast(t('toast_lock_site', { site: res.locked_site_name || '' }));
+        S.lastSitesSig = '';
+        await refreshStatus();
+        refreshBurst();
+      } catch (err) { toast(err.message, true); }
     });
     $('#btn-mix-lock-site').addEventListener('click', async () => {
       const btn = $('#btn-mix-lock-site');

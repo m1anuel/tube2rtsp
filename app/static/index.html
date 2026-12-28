@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=36">
+  <link rel="stylesheet" href="/static/style.css?v=37">
 </head>
 <body>
   <header class="topbar">
@@ -109,6 +109,7 @@
               <span id="mix-lock-label">Stream ab jetzt nur von dieser Seite</span>
             </button>
             <small id="mix-lock-hint" class="lock-hint"></small>
+            <div id="mix-lock-sites" class="lock-site-list" role="group" aria-label="Seite wählen"></div>
           </div>
         </div>
         <div id="mix-playlist-card" class="mix-playlist-card">
@@ -250,6 +251,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=47"></script>
+  <script src="/static/app.js?v=48"></script>
 </body>
 </html>

@@ -501,6 +501,20 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 }
 .lock-site-btn.is-locked .lock-dot { background: #c084fc; box-shadow: 0 0 8px rgba(192, 132, 252, 0.8); }
 .lock-hint { display: block; margin-top: 7px; font-size: 0.75rem; color: var(--faint); overflow-wrap: anywhere; }
+.lock-site-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.lock-site-chip {
+  appearance: none; -webkit-appearance: none; cursor: pointer; font-family: inherit;
+  font-size: 0.75rem; font-weight: 550; padding: 4px 9px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border); color: var(--muted);
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.lock-site-chip:hover { background: rgba(168, 85, 247, 0.14); border-color: rgba(168, 85, 247, 0.45); color: #ede9fe; }
+.lock-site-chip.current { border-color: rgba(168, 85, 247, 0.45); color: #ede9fe; }
+.lock-site-chip.active {
+  background: rgba(168, 85, 247, 0.26); border-color: rgba(168, 85, 247, 0.72); color: #fff; font-weight: 650;
+}
+.lock-site-chip:disabled { opacity: 0.4; cursor: not-allowed; }
 .rotation-mode-toggle .mode-btn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 34px; height: 34px; min-height: 34px; padding: 0; border-radius: 9px;

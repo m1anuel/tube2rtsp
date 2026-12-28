@@ -4896,7 +4896,16 @@ class WorkerManager:
                 self._mix_locked_site_id = site_id
                 worker = self.workers.get(MIX_STREAM)
                 if worker is not None and worker.is_running():
-                    worker.apply_site_lock(site_id)
+                    cur = worker.state.get("current") or {}
+                    cur_site = str(cur.get("site_id") or "") if cur and not cur.get("system") else ""
+                    if not cur_site:
+                        cur_site = str(worker.mix_site_id or "")
+                    if cur_site != site_id and not getattr(worker, "_paused", False):
+                        # Gewählte Seite ist eine andere: sanft dorthin wechseln und dort bleiben.
+                        worker.apply_site_lock(site_id)
+                        worker.request_next_site(site_id)
+                    else:
+                        worker.apply_site_lock(site_id)
                 self.preloader.kick()
                 log.info("[mix] Stream ab jetzt nur von Seite %s", site.get("name", site_id))
                 return {
