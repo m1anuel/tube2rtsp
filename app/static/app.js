@@ -782,8 +782,6 @@
     btn.classList.toggle('collapsed', collapsed);
     btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     const label = collapsed ? t('sites_expand') : t('sites_collapse');
-    const lbl = $('#btn-toggle-sites-label');
-    if (lbl) lbl.textContent = label;
     btn.title = label;
     btn.setAttribute('aria-label', label);
     if (persist) {
@@ -800,8 +798,6 @@
     btn.classList.toggle('collapsed', collapsed);
     btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     const label = collapsed ? t('logs_expand') : t('logs_collapse');
-    const lbl = $('#btn-toggle-logs-label');
-    if (lbl) lbl.textContent = label;
     btn.title = label;
     btn.setAttribute('aria-label', label);
     if (persist) {
