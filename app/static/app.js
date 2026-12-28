@@ -18,6 +18,7 @@
       mix_now: 'Läuft gerade',
       mix_rotation: 'Rotation',
       mix_next: 'Nächstes',
+      mix_playlist: 'Playlist',
       mix_up_next: 'Danach',
       hint_passthrough: 'Pass-through: Video wird nicht neu kodiert, Ton auf einheitliche Lautheit normalisiert (AAC).',
       sites_title: 'Seiten',
@@ -263,6 +264,7 @@
       mix_now: 'Now playing',
       mix_rotation: 'Rotation',
       mix_next: 'Next',
+      mix_playlist: 'Playlist',
       mix_up_next: 'Up next',
       hint_passthrough: 'Pass-through: video is not re-encoded, audio is normalized to consistent loudness (AAC).',
       sites_title: 'Sites',
@@ -937,25 +939,22 @@
       cycleEl.innerHTML = `<div class="cycle-chips">${chips}</div><div class="cycle-text">${txt}</div>`;
     }
 
-    // Nächstes (direkt unter „Läuft gerade“) + Danach (restliche Warteschlange/Vorrat)
-    const pendEl = $('#mix-pending');
-    const nextCardEl = $('#mix-next-card');
-    const nextBodyEl = $('#mix-next-body');
+    // Playlist unter „Läuft gerade“: Nächstes + Danach in einer Liste
+    const playlistEl = $('#mix-playlist');
     const upcoming = Array.isArray(mt.upcoming) ? mt.upcoming : (mt.pending || []);
-    const upcomingItems = upcoming.slice();
-    let nextItem = upcomingItems.shift() || null;
-    if (!nextItem && mt.prefetch && mt.prefetch.title) {
+    const playlistItems = upcoming.slice();
+    if (!playlistItems.length && mt.prefetch && mt.prefetch.title) {
       const pf = mt.prefetch;
-      nextItem = {
+      playlistItems.push({
         title: pf.title, site_name: pf.site_name || '', state: 'preparing',
         phase: prefetchPhase(pf), pct: pf.pct, detail: pf.detail || '',
-      };
+      });
     }
-    const pendingItemHtml = (p) => {
+    const playlistItemHtml = (p, idx) => {
       let dur = '';
       if (p.duration !== null && p.duration !== undefined && p.duration !== '') {
         const dtxt = typeof p.duration === 'number' ? fmtDur(p.duration) : String(p.duration).replace(/\s+/g, ' ').trim();
-        if (dtxt) dur = ` <span class="p-dur">${esc(dtxt)}</span>`;
+        if (dtxt) dur = `<span class="p-dur">${esc(dtxt)}</span>`;
       }
       let phase = p.phase;
       if (!phase) {
@@ -965,20 +964,19 @@
       }
       let state = phaseIcon(phase);
       if (phase === 'loading' && p.pct !== null && p.pct !== undefined) {
-        state += ` <span class="p-pct">${p.pct} %</span>`;
+        state += `<span class="p-pct">${p.pct} %</span>`;
       }
-      return `<span class="p-site">${esc(p.site_name || '')}</span><span class="pending-title">${esc(p.title || '')}</span>${dur}${state}`;
+      const badge = idx === 0 ? `<span class="pl-next-badge">${esc(t('mix_next'))}</span>` : '';
+      return `<li class="pl-item${idx === 0 ? ' is-next' : ''}">`
+        + `<span class="pl-idx">${idx + 1}</span>`
+        + `<div class="pl-body"><div class="pl-line">${badge}<span class="p-site">${esc(p.site_name || '')}</span>${dur}</div>`
+        + `<div class="pl-title">${esc(p.title || '')}</div></div>`
+        + `<span class="pl-status">${state}</span></li>`;
     };
-    if (nextItem) {
-      nextBodyEl.innerHTML = pendingItemHtml(nextItem);
-    } else {
-      nextBodyEl.innerHTML = '<span class="muted">–</span>';
-    }
-    const items = upcomingItems.map((p) => `<li>${pendingItemHtml(p)}</li>`);
-    pendEl.innerHTML = items.length ? items.join('') : '<li class="muted">–</li>';
-    // Beim Video-Wechsel: neues aktuelles Video rückt von unten nach oben,
-    // das nächste schiebt sich aus dem „Danach“-Fenster von rechts nach links,
-    // die restlichen „Danach“-Einträge rücken nach oben.
+    playlistEl.innerHTML = playlistItems.length
+      ? playlistItems.map((p, idx) => playlistItemHtml(p, idx)).join('')
+      : '<li class="pl-empty muted">–</li>';
+    // Beim Video-Wechsel: aktuelles Video rückt nach oben, Playlist-Einträge rücken auf.
     const curKey = cur
       ? `${cur.system ? 'sys' : 'vid'}|${cur.site_id || ''}|${cur.title || ''}|${cur.started_at || ''}`
       : 'none';
@@ -992,12 +990,7 @@
         void curEl.offsetWidth;
         curEl.classList.add('swap-up');
       }
-      if (nextCardEl) {
-        nextCardEl.classList.remove('swap-left');
-        void nextCardEl.offsetWidth;
-        nextCardEl.classList.add('swap-left');
-      }
-      pendEl.querySelectorAll('li').forEach((li, idx) => {
+      playlistEl.querySelectorAll('li.pl-item').forEach((li, idx) => {
         li.style.animationDelay = `${Math.min(idx, 6) * 35}ms`;
         li.classList.add('shift-up');
       });

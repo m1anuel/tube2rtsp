@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=27">
+  <link rel="stylesheet" href="/static/style.css?v=28">
 </head>
 <body>
   <header class="topbar">
@@ -86,11 +86,11 @@
             <div class="progress-meta"><span id="mix-position">0:00</span><span id="mix-duration">0:00</span></div>
             <div id="mix-detail" class="detail"></div>
           </div>
-          <div id="mix-next-card" class="mix-next">
+          <div id="mix-playlist-card" class="mix-playlist-card">
             <div class="label-row">
-              <span class="label" data-i18n="mix_next">Nächstes</span>
+              <span class="label" data-i18n="mix_playlist">Playlist</span>
             </div>
-            <div id="mix-next-body" class="next-body"><span class="muted">–</span></div>
+            <ol id="mix-playlist" class="mix-playlist"><li class="pl-empty muted">–</li></ol>
           </div>
         </div>
         <div class="now-side">
@@ -105,10 +105,6 @@
             </div>
             <div class="label" data-i18n="mix_rotation">Rotation</div>
             <div id="mix-cycle" class="cycle">–</div>
-          </div>
-          <div class="side-block">
-            <div class="label" data-i18n="mix_up_next">Danach</div>
-            <ol id="mix-pending" class="pending"><li class="muted">–</li></ol>
           </div>
         </div>
       </div>
@@ -242,6 +238,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=36"></script>
+  <script src="/static/app.js?v=37"></script>
 </body>
 </html>

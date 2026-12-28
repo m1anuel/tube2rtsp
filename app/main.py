@@ -38,7 +38,7 @@ RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.30.2"
+APP_VERSION = "1.31.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -296,6 +296,27 @@ async def build_status() -> dict[str, Any]:
             "site_name": p.get("site_name", ""), "duration": p.get("duration", ""),
             "state": "queued", "phase": "ready", "pct": None, "detail": "",
         })
+    # Das gerade vom Mix-Arbeiter übernommene/vorbereitete nächste Video gehört an den
+    # Anfang der Liste, auch wenn es den Vorrats-Eintrag bereits verlassen hat.
+    mix_worker = manager.workers.get(MIX_STREAM)
+    prep_uid = getattr(mix_worker, "_preparing_uid", None) if mix_worker is not None else None
+    prep_entry = manager.preloader.entries.get(prep_uid) if prep_uid else None
+    if prep_entry is not None and prep_entry.state in ("preparing", "ready"):
+        upcoming.append({
+            "title": prep_entry.item.title, "site_id": prep_entry.site_id,
+            "site_name": prep_entry.item.site_name, "duration": prep_entry.item.duration,
+            "state": prep_entry.state, "phase": manager.preloader._entry_phase(prep_entry),
+            "pct": prep_entry.pct, "detail": prep_entry.detail,
+        })
+    else:
+        pf = mix_status.get("prefetch")
+        if isinstance(pf, dict) and pf.get("title"):
+            upcoming.append({
+                "title": pf.get("title", ""), "site_id": "",
+                "site_name": pf.get("site_name", ""), "duration": "",
+                "state": "preparing", "phase": pf.get("phase") or "processing",
+                "pct": pf.get("pct"), "detail": pf.get("detail", ""),
+            })
     upcoming.extend(manager.preloader.upcoming_status())
     try:
         preload_total = int(store.settings.get("preload_count", 2) or 0)
