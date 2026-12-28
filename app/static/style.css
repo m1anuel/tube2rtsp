@@ -295,6 +295,19 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 .detail { color: var(--muted); font-size: 0.83rem; margin-top: 10px; min-height: 1.2em; overflow-wrap: anywhere; }
 .detail.error { color: #fca5a5; }
 
+.now-current { min-width: 0; }
+.mix-next {
+  margin-top: 14px; padding: 10px 12px; min-width: 0;
+  background: rgba(168, 85, 247, 0.06); border: 1px solid rgba(168, 85, 247, 0.22);
+  border-radius: 12px;
+}
+.mix-next .next-body {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-top: 5px; font-size: 0.86rem; color: var(--text); overflow-wrap: anywhere;
+}
+.mix-next .pending-title { font-weight: 550; }
+.mix-next .p-site, .mix-next .p-dur, .mix-next .p-pct { color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
+.mix-next .p-icon { margin-left: 2px; }
 .now-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .side-block { background: rgba(255, 255, 255, 0.025); border: 1px solid var(--border); border-radius: 13px; padding: 12px 13px; min-width: 0; }
 .cycle { margin-top: 8px; display: flex; flex-direction: column; gap: 7px; }
@@ -326,6 +339,15 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 .detail .p-icon, .site-now .p-icon { margin-right: 6px; }
 @keyframes p-spin { to { transform: rotate(360deg); } }
 @keyframes p-pulse { 0%, 100% { opacity: .55; transform: scale(.94); } 50% { opacity: 1; transform: scale(1.06); } }
+@keyframes mixSwapUp { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes mixSwapLeft { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
+@keyframes mixShiftUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.now-current.swap-up { animation: mixSwapUp 0.42s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.mix-next.swap-left { animation: mixSwapLeft 0.42s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.pending li.shift-up { animation: mixShiftUp 0.34s ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .now-current.swap-up, .mix-next.swap-left, .pending li.shift-up { animation: none; }
+}
 .pending li.pending-prep { color: var(--muted); font-style: italic; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 
 .hero-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }

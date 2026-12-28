@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=26">
+  <link rel="stylesheet" href="/static/style.css?v=27">
 </head>
 <body>
   <header class="topbar">
@@ -75,15 +75,23 @@
 
       <div class="now-grid">
         <div class="now-main">
-          <div class="label-row">
-            <span class="label" data-i18n="mix_now">Läuft gerade</span>
-            <span id="mix-site-badge" class="badge hidden"></span>
-            <span id="mix-meta" class="meta"></span>
+          <div id="mix-current" class="now-current">
+            <div class="label-row">
+              <span class="label" data-i18n="mix_now">Läuft gerade</span>
+              <span id="mix-site-badge" class="badge hidden"></span>
+              <span id="mix-meta" class="meta"></span>
+            </div>
+            <div id="mix-title" class="now-title">–</div>
+            <div class="progress"><div id="mix-progress-bar" class="progress-bar" style="width:0%"></div></div>
+            <div class="progress-meta"><span id="mix-position">0:00</span><span id="mix-duration">0:00</span></div>
+            <div id="mix-detail" class="detail"></div>
           </div>
-          <div id="mix-title" class="now-title">–</div>
-          <div class="progress"><div id="mix-progress-bar" class="progress-bar" style="width:0%"></div></div>
-          <div class="progress-meta"><span id="mix-position">0:00</span><span id="mix-duration">0:00</span></div>
-          <div id="mix-detail" class="detail"></div>
+          <div id="mix-next-card" class="mix-next">
+            <div class="label-row">
+              <span class="label" data-i18n="mix_next">Nächstes</span>
+            </div>
+            <div id="mix-next-body" class="next-body"><span class="muted">–</span></div>
+          </div>
         </div>
         <div class="now-side">
           <div class="side-block">
@@ -229,6 +237,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=33"></script>
+  <script src="/static/app.js?v=34"></script>
 </body>
 </html>

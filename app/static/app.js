@@ -17,6 +17,7 @@
       copy_url: 'URL kopieren',
       mix_now: 'Läuft gerade',
       mix_rotation: 'Rotation',
+      mix_next: 'Nächstes',
       mix_up_next: 'Danach',
       hint_passthrough: 'Pass-through: Video wird nicht neu kodiert, Ton auf einheitliche Lautheit normalisiert (AAC).',
       sites_title: 'Seiten',
@@ -259,6 +260,7 @@
       copy_url: 'Copy URL',
       mix_now: 'Now playing',
       mix_rotation: 'Rotation',
+      mix_next: 'Next',
       mix_up_next: 'Up next',
       hint_passthrough: 'Pass-through: video is not re-encoded, audio is normalized to consistent loudness (AAC).',
       sites_title: 'Sites',
@@ -931,11 +933,21 @@
       cycleEl.innerHTML = `<div class="cycle-chips">${chips}</div><div class="cycle-text">${txt}</div>`;
     }
 
-    // Danach (Warteschlange + vorgeladene Videos in Rotationsreihenfolge)
+    // Nächstes (direkt unter „Läuft gerade“) + Danach (restliche Warteschlange/Vorrat)
     const pendEl = $('#mix-pending');
-    const items = [];
+    const nextCardEl = $('#mix-next-card');
+    const nextBodyEl = $('#mix-next-body');
     const upcoming = Array.isArray(mt.upcoming) ? mt.upcoming : (mt.pending || []);
-    upcoming.forEach((p) => {
+    const upcomingItems = upcoming.slice();
+    let nextItem = upcomingItems.shift() || null;
+    if (!nextItem && mt.prefetch && mt.prefetch.title) {
+      const pf = mt.prefetch;
+      nextItem = {
+        title: pf.title, site_name: pf.site_name || '', state: 'preparing',
+        phase: prefetchPhase(pf), pct: pf.pct, detail: pf.detail || '',
+      };
+    }
+    const pendingItemHtml = (p) => {
       let dur = '';
       if (p.duration !== null && p.duration !== undefined && p.duration !== '') {
         const dtxt = typeof p.duration === 'number' ? fmtDur(p.duration) : String(p.duration).replace(/\s+/g, ' ').trim();
@@ -951,15 +963,41 @@
       if (phase === 'loading' && p.pct !== null && p.pct !== undefined) {
         state += ` <span class="p-pct">${p.pct} %</span>`;
       }
-      items.push(`<li><span class="p-site">${esc(p.site_name || '')}</span>${esc(p.title || '')}${dur}${state}</li>`);
-    });
-    if (!items.length && mt.prefetch && mt.prefetch.title) {
-      const pf = mt.prefetch;
-      const phase = prefetchPhase(pf);
-      const pct = (pf.pct !== null && pf.pct !== undefined) ? ` <span class="p-pct">${pf.pct} %</span>` : '';
-      items.push(`<li class="pending-prep">${phaseIcon(phase)}${pct} ${esc(t('pending_preparing', { pct: '', site: pf.site_name ? pf.site_name + ' – ' : '', title: pf.title }))}</li>`);
+      return `<span class="p-site">${esc(p.site_name || '')}</span><span class="pending-title">${esc(p.title || '')}</span>${dur}${state}`;
+    };
+    if (nextItem) {
+      nextBodyEl.innerHTML = pendingItemHtml(nextItem);
+    } else {
+      nextBodyEl.innerHTML = '<span class="muted">–</span>';
     }
+    const items = upcomingItems.map((p) => `<li>${pendingItemHtml(p)}</li>`);
     pendEl.innerHTML = items.length ? items.join('') : '<li class="muted">–</li>';
+    // Beim Video-Wechsel: neues aktuelles Video rückt von unten nach oben,
+    // das nächste schiebt sich aus dem „Danach“-Fenster von rechts nach links,
+    // die restlichen „Danach“-Einträge rücken nach oben.
+    const curKey = cur
+      ? `${cur.system ? 'sys' : 'vid'}|${cur.site_id || ''}|${cur.title || ''}|${cur.started_at || ''}`
+      : 'none';
+    const prevKey = S.mixNowKey;
+    S.mixNowKey = curKey;
+    const switched = prevKey !== undefined && prevKey !== curKey && !!cur && !cur.system;
+    if (switched) {
+      const curEl = $('#mix-current');
+      if (curEl) {
+        curEl.classList.remove('swap-up');
+        void curEl.offsetWidth;
+        curEl.classList.add('swap-up');
+      }
+      if (nextCardEl) {
+        nextCardEl.classList.remove('swap-left');
+        void nextCardEl.offsetWidth;
+        nextCardEl.classList.add('swap-left');
+      }
+      pendEl.querySelectorAll('li').forEach((li, idx) => {
+        li.style.animationDelay = `${Math.min(idx, 6) * 35}ms`;
+        li.classList.add('shift-up');
+      });
+    }
   }
 
   function tickMixProgress() {
