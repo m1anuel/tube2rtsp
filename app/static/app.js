@@ -1256,7 +1256,12 @@
     $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
     $('#set-ondemand-min').value = settings.ondemand_minutes ?? 5;
-    $('#set-rotation-mode').value = settings.site_rotation_mode === 'random' ? 'random' : 'order';
+    const rotMode = settings.site_rotation_mode === 'random' ? 'random' : 'order';
+    $('#set-rotation-value').value = rotMode;
+    document.querySelectorAll('#set-rotation-mode .mode-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.rotationMode === rotMode);
+      b.setAttribute('aria-pressed', b.dataset.rotationMode === rotMode ? 'true' : 'false');
+    });
     $('#set-mix').checked = settings.mix_enabled !== false;
     $('#set-mix-ondemand').checked = settings.mix_on_demand !== false;
     $('#set-preload').checked = settings.preload_enabled !== false;
@@ -1274,7 +1279,7 @@
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
       ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-ondemand-min').value, 10) || 5) / 5) * 5)),
-      site_rotation_mode: $('#set-rotation-mode').value === 'random' ? 'random' : 'order',
+      site_rotation_mode: $('#set-rotation-value').value === 'random' ? 'random' : 'order',
       mix_enabled: $('#set-mix').checked,
       mix_on_demand: $('#set-mix-ondemand').checked,
       preload_enabled: $('#set-preload').checked,
@@ -1809,6 +1814,17 @@
     $('#sites-list').addEventListener('click', onSitesClick);
     $('#sites-list').addEventListener('change', onSitesChange);
     $('#settings-form').addEventListener('submit', onSettingsSubmit);
+    $('#set-rotation-mode').addEventListener('click', (e) => {
+      const btn = e.target.closest('.mode-btn');
+      if (!btn) return;
+      const mode = btn.dataset.rotationMode === 'random' ? 'random' : 'order';
+      $('#set-rotation-value').value = mode;
+      document.querySelectorAll('#set-rotation-mode .mode-btn').forEach((b) => {
+        const active = b.dataset.rotationMode === mode;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    });
 
     $('#btn-mix-next-video').addEventListener('click', async () => {
       try {

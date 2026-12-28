@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=23">
+  <link rel="stylesheet" href="/static/style.css?v=24">
 </head>
 <body>
   <header class="topbar">
@@ -158,10 +158,11 @@
         </label>
         <label class="field">
           <span data-i18n="set_rotation_label">Seitenrotation</span>
-          <select id="set-rotation-mode" name="site_rotation_mode">
-            <option value="order" data-i18n="set_rotation_order">Reihenfolge</option>
-            <option value="random" data-i18n="set_rotation_random">Zufall</option>
-          </select>
+          <div id="set-rotation-mode" class="mode-toggle" role="group" aria-label="Seitenrotation">
+            <button type="button" class="mode-btn active" data-rotation-mode="order" data-i18n="set_rotation_order">Reihenfolge</button>
+            <button type="button" class="mode-btn" data-rotation-mode="random" data-i18n="set_rotation_random">Zufall</button>
+          </div>
+          <input type="hidden" id="set-rotation-value" name="site_rotation_mode" value="order">
           <small data-i18n="set_rotation_help">Reihenfolge: Seiten nacheinander wie in der Liste. Zufall: Nach jedem Seitenwechsel wird zufällig eine andere aktive Seite gewählt.</small>
         </label>
         <label class="field">
@@ -227,6 +228,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=28"></script>
+  <script src="/static/app.js?v=29"></script>
 </body>
 </html>
