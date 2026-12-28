@@ -112,6 +112,7 @@
       mix_pill_wait_publisher: 'wartet auf Publisher',
       viewers_one: '1 Zuschauer',
       viewers_many: '{n} Zuschauer',
+      viewers_clients_title: 'Streamt von: {clients}',
       meta_source: 'Quelle: {label}',
       mix_prefetch_next: 'Nächstes wird vorbereitet: ',
       mix_err_title: 'Stream-Fehler',
@@ -387,6 +388,7 @@
       mix_pill_wait_publisher: 'waiting for publisher',
       viewers_one: '1 viewer',
       viewers_many: '{n} viewers',
+      viewers_clients_title: 'Streaming from: {clients}',
       meta_source: 'Source: {label}',
       mix_prefetch_next: 'Preparing next: ',
       mix_err_title: 'Stream error',
@@ -905,6 +907,59 @@
     return `<span class="p-icon p-gear" role="img" title="${label}" aria-label="${label}">${ICON_GEAR}</span>`;
   }
 
+  function viewerDevice(ua) {
+    const s = String(ua || '').toLowerCase();
+    if (!s) return '';
+    if (s.includes('androidxmedia3') || s.includes('exoplayer')) return 'Android (Media3)';
+    if (s.includes('libvlc') || s.includes('vlc')) return 'VLC';
+    if (s.includes('lavf') || s.includes('ffmpeg')) return 'ffmpeg';
+    if (s.includes('applecoremedia')) return 'Apple Player';
+    if (s.includes('safari') && !s.includes('chrome') && !s.includes('chromium')) return 'Safari';
+    if (s.includes('edg/')) return 'Edge';
+    if (s.includes('firefox')) return 'Firefox';
+    if (s.includes('chrome') || s.includes('chromium')) return 'Chrome';
+    if (s.includes('curl')) return 'curl';
+    return '';
+  }
+
+  function viewerClients(stream) {
+    const list = Array.isArray(stream && stream.reader_clients) ? stream.reader_clients : [];
+    const seen = new Set();
+    const out = [];
+    for (const c of list) {
+      const ip = String((c && c.ip) || '').trim();
+      if (!ip) continue;
+      const ua = String((c && c.user_agent) || '').trim();
+      const key = ip + '|' + ua;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ ip, ua, device: viewerDevice(ua) });
+    }
+    return out;
+  }
+
+  function viewerIps(clients) {
+    return [...new Set(clients.map((c) => c.ip))];
+  }
+
+  function viewerIpsText(ips) {
+    if (!ips.length) return '';
+    return ips.length === 1 ? ips[0] : `${ips[0]} +${ips.length - 1}`;
+  }
+
+  function viewerTitle(clients) {
+    const seen = new Set();
+    const rows = [];
+    for (const c of clients) {
+      const base = c.device ? `${c.ip} · ${c.device}` : c.ip;
+      const full = c.ua ? `${base} (${c.ua})` : base;
+      if (seen.has(full)) continue;
+      seen.add(full);
+      rows.push(full);
+    }
+    return rows.length ? t('viewers_clients_title', { clients: rows.join(', ') }) : '';
+  }
+
   function renderMix() {
     const st = S.status;
     if (!st) return;
@@ -921,9 +976,14 @@
     else if (status === 'idle') { pcls = 'pill-muted'; ptext = t('mix_pill_idle'); }
     else if (status === 'disabled' || enabled === false) { pcls = 'pill-muted'; ptext = t('mix_pill_disabled'); }
     if (status === 'playing' && mt.live === false) { pcls = 'pill-amber'; ptext = t('mix_pill_wait_publisher'); }
+    const clients = viewerClients(mt);
+    const clientIps = viewerIps(clients);
+    const ipsText = viewerIpsText(clientIps);
     pill.className = 'pill ' + pcls;
     const viewers = mt.readers === 1 ? t('viewers_one') : t('viewers_many', { n: mt.readers });
-    pill.innerHTML = `<span class="dot"></span>${esc(ptext)}${(status === 'playing' && mt.readers) ? ` · ${esc(viewers)}` : ''}`;
+    const pillText = `${ptext}${(status === 'playing' && mt.readers) ? ` · ${viewers}${ipsText ? ` · ${ipsText}` : ''}` : ''}`;
+    pill.innerHTML = `<span class="dot"></span><span class="pill-text">${esc(pillText)}</span>`;
+    pill.title = (status === 'playing' && mt.readers && clients.length) ? viewerTitle(clients) : '';
 
     const urlEl = $('#mix-url');
     urlEl.textContent = rtspUrl((st.rtsp && st.rtsp.mix_path) || 'tube2rtsp');
@@ -1335,7 +1395,16 @@
     if (!enabled || status === 'disabled') return { cls: '', text: t('stream_disabled') };
     if (status === 'idle') return { cls: '', text: t('stream_idle') };
     if (status === 'starting') return { cls: 'starting', text: t('stream_starting') };
-    if (status === 'playing') return { cls: 'playing', text: readers > 0 ? t('stream_running_viewers', { readers: rtxt }) : t('stream_running_no_viewers') };
+    if (status === 'playing') {
+      if (readers <= 0) return { cls: 'playing', text: t('stream_running_no_viewers') };
+      const clients = viewerClients(stream);
+      const ipsText = viewerIpsText(viewerIps(clients));
+      return {
+        cls: 'playing',
+        text: t('stream_running_viewers', { readers: rtxt }) + (ipsText ? ` · ${ipsText}` : ''),
+        title: clients.length ? viewerTitle(clients) : '',
+      };
+    }
     if (status === 'error') return { cls: 'error', text: t('stream_error', { msg: (stream && (stream.last_error || stream.detail)) || t('stream_unknown') }) };
     return { cls: '', text: t('stream_stopped') };
   }
@@ -1359,6 +1428,7 @@
       if (lineEl) {
         lineEl.className = 'stream-line js-stream-line ' + line.cls;
         $('.js-stream-text', lineEl).textContent = line.text;
+        lineEl.title = line.title || '';
       }
       const stopBtn = $('[data-action="stop"]', card);
       if (stopBtn) stopBtn.hidden = !(s.enabled && stream.status && !['idle', 'disabled'].includes(stream.status));

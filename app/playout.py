@@ -609,6 +609,37 @@ paths:
         except Exception:
             return None
 
+    async def session_readers(self) -> dict[str, list[dict[str, Any]]]:
+        """Aktive RTSP-Lese-Sessions je Pfad inkl. remoteAddr und User-Agent."""
+        out: dict[str, list[dict[str, Any]]] = {}
+        try:
+            r = await self.client.get("/v3/rtspsessions/list", params={"itemsPerPage": 200})
+            if r.status_code != 200:
+                return out
+            data = r.json()
+            items = data.get("items") if isinstance(data, dict) else data
+            for it in items or []:
+                if not isinstance(it, dict) or str(it.get("state") or "") != "read":
+                    continue
+                path = str(it.get("path") or "").strip()
+                addr = str(it.get("remoteAddr") or "").strip()
+                if not path or not addr:
+                    continue
+                ip, sep, port = addr.rpartition(":")
+                if not sep:
+                    ip, port = addr, ""
+                ip = ip.strip("[]")
+                out.setdefault(path, []).append({
+                    "ip": ip,
+                    "addr": addr,
+                    "port": int(port) if port.isdigit() else None,
+                    "user_agent": str(it.get("userAgent") or "").strip(),
+                    "protocol": "RTSP",
+                })
+        except Exception:
+            pass
+        return out
+
     async def paths_snapshot(self) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         try:

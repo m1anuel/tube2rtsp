@@ -37,8 +37,44 @@ from .util import clamp_int, setup_logging, slugify
 RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
+# HLS läuft über den WebUI-Proxy; MediaMTX sieht dort nur 127.0.0.1 (httpx).
+# Deshalb merken wir uns die echten HLS-Clients (IP/User-Agent) kurzzeitig pro Pfad.
+_HLS_CLIENTS: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+_HLS_CLIENT_TTL = 15.0
+
+
+def _track_hls_client(stream_path: str, request: Request) -> None:
+    if not stream_path:
+        return
+    ip = request.client.host if request.client else ""
+    if not ip:
+        return
+    ua = (request.headers.get("user-agent") or "").strip()
+    now = time.monotonic()
+    bucket = _HLS_CLIENTS.setdefault(stream_path, {})
+    for key, val in list(bucket.items()):
+        if now - float(val.get("last") or 0.0) > _HLS_CLIENT_TTL:
+            bucket.pop(key, None)
+    bucket[(ip, ua)] = {"ip": ip, "user_agent": ua, "protocol": "HLS", "last": now}
+
+
+def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
+    bucket = _HLS_CLIENTS.get(stream_path)
+    if not bucket:
+        return []
+    now = time.monotonic()
+    out: list[dict[str, Any]] = []
+    for key, val in list(bucket.items()):
+        if now - float(val.get("last") or 0.0) > _HLS_CLIENT_TTL:
+            bucket.pop(key, None)
+            continue
+        out.append({"ip": val["ip"], "user_agent": val["user_agent"], "protocol": "HLS"})
+    if not bucket:
+        _HLS_CLIENTS.pop(stream_path, None)
+    return out
+
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.43.0"
+APP_VERSION = "1.44.0"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -266,6 +302,17 @@ async def build_status() -> dict[str, Any]:
     manager: WorkerManager = app.state.manager
     mtx: MediaMTX = app.state.mtx
     snap = await mtx.paths_snapshot()
+    sorted_sites = store.sorted_sites()
+    any_readers = int((snap.get(MIX_STREAM) or {}).get("readers", 0) or 0) > 0 or any(
+        int((snap.get(site_path(site)) or {}).get("readers", 0) or 0) > 0 for site in sorted_sites
+    )
+    rtsp_readers = await mtx.session_readers() if any_readers else {}
+
+    def _reader_clients(path: str, readers: int) -> list[dict[str, Any]]:
+        if readers <= 0:
+            return []
+        return list(rtsp_readers.get(path, [])) + _hls_clients(path)
+
     mix_on_demand = bool(store.settings.get("mix_on_demand", True))
     mix_status = manager.worker_status(MIX_STREAM)
     if mix_status is not None and mix_on_demand and not mix_status.get("running", True):
@@ -288,6 +335,7 @@ async def build_status() -> dict[str, Any]:
     mix_info = snap.get(MIX_STREAM, {})
     mix_status["readers"] = int(mix_info.get("readers", 0))
     mix_status["live"] = bool(mix_info.get("live", False))
+    mix_status["reader_clients"] = _reader_clients(MIX_STREAM, mix_status["readers"])
     # „Danach“: bereits fertige/ferige Warteschlangen-Segmente + vorgeladene Videos aus dem
     # allgemeinen Vorrat in Rotationsreihenfolge, begrenzt auf die eingestellte Vorladezahl.
     upcoming: list[dict[str, Any]] = []
@@ -341,7 +389,7 @@ async def build_status() -> dict[str, Any]:
     if isinstance(cur_mix, dict):
         cur_mix["has_thumb"] = thumb_exists(str(cur_mix.get("uid") or ""))
     sites_out: list[dict[str, Any]] = []
-    for site in store.sorted_sites():
+    for site in sorted_sites:
         path = site_path(site)
         ws = manager.worker_status(path)
         if ws is None:
@@ -354,6 +402,7 @@ async def build_status() -> dict[str, Any]:
         pinfo = snap.get(path, {})
         ws["readers"] = int(pinfo.get("readers", 0))
         ws["live"] = bool(pinfo.get("live", False))
+        ws["reader_clients"] = _reader_clients(path, ws["readers"])
         item = _site_public_basic(site)
         item["runtime"] = scheduler.site_status(site)
         item["preload"] = manager.preloader.site_status(site["id"])
@@ -446,6 +495,9 @@ async def hls_proxy(path: str, request: Request) -> Response:
                 await manager.ensure_on_demand(MIX_STREAM)
             except Exception:
                 pass
+    stream_path = path.split("/", 1)[0]
+    if stream_path:
+        _track_hls_client(stream_path, request)
     url = f"{HLS_UPSTREAM}/{path}"
     if request.url.query:
         url += "?" + request.url.query
