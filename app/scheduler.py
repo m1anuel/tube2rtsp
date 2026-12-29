@@ -419,7 +419,7 @@ class PlaylistManager:
             # Ältestes zuerst, damit die Wiederholung fair durchrotiert statt am ersten hängen zu bleiben.
             ordered = sorted(
                 replay_pool,
-                key=lambda it: (rt.history.get(it.id) is None, rt.history.get(it.id, 0.0)),
+                key=lambda it: (rt.history.get(it.id) is not None, rt.history.get(it.id, 0.0)),
             )
             for it in ordered:
                 if self._is_failed(rt, it.id):
