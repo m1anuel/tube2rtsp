@@ -46,7 +46,7 @@
       settings_expand: 'Ausklappen',
       sites_loading: 'Lade Seiten …',
       settings_eyebrow: 'Einstellungen',
-      settings_title: 'Wiedergabe & Playlist',
+      settings_title: 'Wiedergabe & Auswahl',
       set_quality_label: 'Videoqualität',
       set_quality_help: 'Auflösung und Qualität der Quellen. „Best“ = höchste verfügbare Qualität.',
       set_refresh_label: 'Listen neu laden',
