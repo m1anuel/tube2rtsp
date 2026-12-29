@@ -3395,11 +3395,9 @@ class StreamWorker:
         pf = st.get("prefetch")
         if isinstance(pf, dict):
             pf = dict(pf)
-            d = str(pf.get("detail") or "").strip().lower()
-            if pf.get("stage") == "download" or d.startswith(("lade ", "lädt ")):
-                pf["phase"] = "loading"
-            else:
-                pf["phase"] = "processing"
+            stage = str(pf.get("stage") or "")
+            # Auflösen/Herunterladen → Ladekringel, erst das eigentliche Remux ist „processing“.
+            pf["phase"] = "processing" if stage == "remux" else "loading"
             st["prefetch"] = pf
         st["running"] = self.is_running()
         st["switch_pending"] = bool(self._switch_pending)
@@ -4207,7 +4205,7 @@ class PreloadManager:
 
     @staticmethod
     def _entry_phase(entry: "PreloadEntry") -> str:
-        """loading = wird heruntergeladen, processing = wird bearbeitet, ready = fertig."""
+        """loading = wird aufgelöst/heruntergeladen, processing = wird bearbeitet, ready = fertig."""
         if entry.state == "ready":
             return "ready"
         if entry.state == "waiting":
@@ -4215,10 +4213,7 @@ class PreloadManager:
         if entry.state == "preparing":
             if entry.processing:
                 return "processing"
-            d = (entry.detail or "").strip().lower()
-            if d.startswith(("lade ", "lädt ")):
-                return "loading"
-            return "processing"
+            return "loading"
         return "ready"
 
     def site_status(self, site_id: str) -> dict[str, Any]:
