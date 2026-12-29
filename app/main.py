@@ -74,7 +74,7 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.14"
+APP_VERSION = "1.45.15"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -373,19 +373,6 @@ async def build_status() -> dict[str, Any]:
                 "has_thumb": thumb_exists(prep_uid or ""),
             })
     upcoming.extend(manager.preloader.upcoming_status())
-    # Das aktuell laufende Video zählt zum Vorlade-Kontingent und steht ganz oben in der Liste.
-    cur_mix = mix_status.get("current")
-    if isinstance(cur_mix, dict) and cur_mix.get("uid") and not cur_mix.get("system"):
-        upcoming.insert(0, {
-            "uid": cur_mix.get("uid", ""),
-            "title": cur_mix.get("title", ""),
-            "site_id": cur_mix.get("site_id", ""),
-            "site_name": cur_mix.get("site_name", ""),
-            "duration": cur_mix.get("duration", ""),
-            "state": "playing", "phase": "playing", "pct": None, "detail": "",
-            "has_thumb": thumb_exists(str(cur_mix.get("uid") or "")),
-            "is_current": True,
-        })
     try:
         preload_total = int(store.settings.get("preload_count", 2) or 0)
     except Exception:

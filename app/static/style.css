@@ -395,14 +395,6 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
   background: rgba(168, 85, 247, 0.24); border: 1px solid rgba(168, 85, 247, 0.4);
   color: #ede9fe; font-size: 0.67rem; font-weight: 650; letter-spacing: 0.02em; white-space: nowrap;
 }
-.mix-playlist .pl-item.is-current { background: rgba(52, 211, 153, 0.10); border-color: rgba(52, 211, 153, 0.32); }
-.mix-playlist .pl-now-badge {
-  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
-  background: rgba(52, 211, 153, 0.18); border: 1px solid rgba(52, 211, 153, 0.38);
-  color: #6ee7b7; font-size: 0.67rem; font-weight: 650; letter-spacing: 0.02em; white-space: nowrap;
-}
-.mix-playlist .p-play { color: #6ee7b7; }
-.mix-playlist .p-now { color: #6ee7b7; font-weight: 600; }
 .mix-playlist .p-site, .mix-playlist .p-dur, .mix-playlist .p-pct { color: var(--muted); font-size: 0.74rem; white-space: nowrap; }
 .mix-playlist .pl-title { margin-top: 2px; font-size: 0.84rem; font-weight: 550; line-height: 1.35; overflow-wrap: anywhere; }
 .mix-playlist .pl-status { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 0.74rem; white-space: nowrap; padding-top: 2px; }

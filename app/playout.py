@@ -3563,7 +3563,9 @@ class PreloadManager:
 
     def _pool_limit(self) -> int:
         """Wie viele zusätzliche Videos darf der Vorrat noch halten?"""
-        return max(0, self._limit() - self._pending_prepared_count())
+        # Der Vorrat hält immer die eingestellte Anzahl – zusätzlich zum gerade laufenden
+        # Video und unabhängig von der Mix-Warteschlange.
+        return self._limit()
 
     # ------------------------------------------------------------------ Supervisor / Planer
     async def _supervise(self) -> None:
@@ -3633,7 +3635,7 @@ class PreloadManager:
 
     async def _plan(self) -> None:
         configured = self._limit()
-        limit = max(0, configured - self._pending_prepared_count())
+        limit = max(0, configured)
         enabled_sites = self.store.enabled_sites()
         enabled_ids = {s["id"] for s in enabled_sites}
         # Gelöschte/deaktivierte Seiten aufräumen
