@@ -991,6 +991,18 @@
     }
     pill.title = (status === 'playing' && mt.readers && clients.length) ? viewerTitle(clients) : '';
 
+    const protoEl = $('#mix-viewer-protocols');
+    if (protoEl) {
+      const protocols = [...new Set(clients.map((c) => String(c.protocol || '').trim().toUpperCase()).filter(Boolean))];
+      if (status === 'playing' && protocols.length) {
+        protoEl.textContent = protocols.join(' · ');
+        protoEl.classList.remove('hidden');
+      } else {
+        protoEl.textContent = '';
+        protoEl.classList.add('hidden');
+      }
+    }
+
     const urlEl = $('#mix-url');
     urlEl.textContent = rtspUrl((st.rtsp && st.rtsp.mix_path) || 'tube2rtsp');
 

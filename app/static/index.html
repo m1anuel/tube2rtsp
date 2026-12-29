@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=44">
+  <link rel="stylesheet" href="/static/style.css?v=45">
 </head>
 <body>
   <header class="topbar">
@@ -56,7 +56,10 @@
           </div>
         </div>
         <div class="hero-pills">
-          <span id="mix-status-pill" class="pill pill-muted"><span class="dot"></span><span data-i18n="mix_waiting">wartet …</span></span>
+          <div class="pill-stack">
+            <span id="mix-status-pill" class="pill pill-muted"><span class="dot"></span><span data-i18n="mix_waiting">wartet …</span></span>
+            <span id="mix-viewer-protocols" class="viewer-protocols hidden"></span>
+          </div>
         </div>
       </div>
 
