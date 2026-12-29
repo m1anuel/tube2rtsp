@@ -180,6 +180,11 @@
           <small data-i18n="set_history_help">So viele bereits gespielte Videos werden pro Seite nicht wiederholt.</small>
         </label>
         <label class="field">
+          <span data-i18n="set_max_videos_label">Max. Videos pro Seite (Top N)</span>
+          <input id="set-max-videos" name="max_videos_per_site" type="number" min="0" max="5000" step="5">
+          <small data-i18n="set_max_videos_help">Nur die ersten N Videos der Sortierung verwenden und darin bleiben (0 = unbegrenzt, ganze Liste).</small>
+        </label>
+        <label class="field">
           <span data-i18n="set_min_label">Mindestdauer der Videos (Minuten)</span>
           <input id="set-min-duration" name="min_video_minutes" type="number" min="0" max="600" step="1">
           <small data-i18n="set_min_help">Videos, die kürzer sind, werden bei der Auswahl übersprungen (0 = keine Mindestdauer).</small>
@@ -275,6 +280,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=63"></script>
+  <script src="/static/app.js?v=64"></script>
 </body>
 </html>

@@ -23,6 +23,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "video_quality": "best",      # best | 1080 | 720 | 480
     "refresh_interval_minutes": 10,  # Minuten, bis die Listen automatisch neu geladen werden
     "history_size": 150,          # so viele zuletzt gespielte Videos pro Seite überspringen
+    "max_videos_per_site": 0,     # 0 = unbegrenzt; sonst nur die ersten N der Sortierung pro Seite verwenden
     "min_video_minutes": 0,       # Mindestdauer der verwendeten Videos in Minuten (0 = aus)
     "max_video_minutes": 0,       # Maximaldauer der verwendeten Videos in Minuten (0 = aus)
     "audio_sync_seconds": 0.0,    # Tonversatz in Sekunden (-10.0 bis +10.0; + = Ton später)
@@ -73,6 +74,7 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     refresh_minutes = max(10, min(1440, int(round(refresh_minutes / 10.0)) * 10))
     out["refresh_interval_minutes"] = refresh_minutes
     out["history_size"] = clamp_int(raw.get("history_size", 150), 0, 5000, 150)
+    out["max_videos_per_site"] = clamp_int(raw.get("max_videos_per_site", 0), 0, 5000, 0)
     out["min_video_minutes"] = clamp_int(raw.get("min_video_minutes", 0), 0, 600, 0)
     out["max_video_minutes"] = clamp_int(raw.get("max_video_minutes", 0), 0, 600, 0)
     try:

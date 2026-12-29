@@ -53,6 +53,8 @@
       set_refresh_help: 'Die Listen werden automatisch im Hintergrund neu geladen; danach beginnt die Auswahl wieder oben in der gewählten Sortierung.',
       set_history_label: 'Verlauf: zuletzt Gespieltes überspringen (pro Seite)',
       set_history_help: 'So viele bereits gespielte Videos werden pro Seite nicht wiederholt.',
+      set_max_videos_label: 'Max. Videos pro Seite (Top N)',
+      set_max_videos_help: 'Nur die ersten N Videos der Sortierung verwenden und darin bleiben (0 = unbegrenzt, ganze Liste).',
       set_min_label: 'Mindestdauer der Videos (Minuten)',
       set_min_help: 'Videos, die kürzer sind, werden bei der Auswahl übersprungen (0 = keine Mindestdauer).',
       set_max_label: 'Maximaldauer der Videos (Minuten)',
@@ -331,6 +333,8 @@
       set_refresh_help: 'Lists are reloaded automatically in the background; afterwards selection starts again at the top of the chosen sort order.',
       set_history_label: 'History: skip recently played (per site)',
       set_history_help: 'This many already played videos are not repeated per site.',
+      set_max_videos_label: 'Max videos per site (top N)',
+      set_max_videos_help: 'Use only the first N videos of the sort order and stay within them (0 = unlimited, whole list).',
       set_min_label: 'Minimum video duration (minutes)',
       set_min_help: 'Videos shorter than this are skipped during selection (0 = no minimum).',
       set_max_label: 'Maximum video duration (minutes)',
@@ -1594,6 +1598,7 @@
     sel.innerHTML = qualities.map((q) => `<option value="${esc(q.value)}" ${q.value === settings.video_quality ? 'selected' : ''}>${esc(t('quality_' + q.value) === 'quality_' + q.value ? q.label : t('quality_' + q.value))}</option>`).join('');
     $('#set-refresh').value = settings.refresh_interval_minutes ?? 10;
     $('#set-history').value = settings.history_size ?? 150;
+    $('#set-max-videos').value = settings.max_videos_per_site ?? 0;
     $('#set-min-duration').value = settings.min_video_minutes ?? 0;
     $('#set-max-duration').value = settings.max_video_minutes ?? 0;
     $('#set-videos-before-switch').value = settings.videos_before_site_switch ?? 3;
@@ -1611,6 +1616,7 @@
       video_quality: $('#set-quality').value,
       refresh_interval_minutes: Math.max(10, Math.min(1440, Math.round((parseInt($('#set-refresh').value, 10) || 10) / 10) * 10)),
       history_size: parseInt($('#set-history').value, 10) || 0,
+      max_videos_per_site: Math.max(0, Math.min(5000, parseInt($('#set-max-videos').value, 10) || 0)),
       min_video_minutes: Math.max(0, Math.min(600, parseInt($('#set-min-duration').value, 10) || 0)),
       max_video_minutes: Math.max(0, Math.min(600, parseInt($('#set-max-duration').value, 10) || 0)),
       videos_before_site_switch: Math.max(1, Math.min(999, parseInt($('#set-videos-before-switch').value, 10) || 3)),

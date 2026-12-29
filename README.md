@@ -91,6 +91,7 @@ sort order, and description.
 | Video quality | Preferred or maximum quality |
 | List refresh interval (minutes) | Automatically reload lists in the background and restart selection from the top of the chosen sort order |
 | History size | Recently played videos per site to skip |
+| Max videos per site (top N) | Use only the first N videos of the sort order per site and stay within them, cycling through them repeatedly (0 = unlimited, whole list) |
 | Minimum video duration | Skip videos shorter than this many minutes (0 disables the filter) |
 | Site rotation | Order = cycle through enabled sites in list order; Random = pick a random other enabled site after each site switch |
 | Preload count | Total upcoming videos prepared in advance (finished videos already waiting in the mix queue count toward this total; nothing extra is downloaded once the configured number is ready); zero disables preloading |

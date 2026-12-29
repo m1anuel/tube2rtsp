@@ -67,6 +67,8 @@ class SiteRuntime:
     filtered: set[str] = field(default_factory=set)                          # zu kurz / gefiltert (nicht im Verlauf)
     upcoming: deque[VideoItem] = field(default_factory=deque)
     upcoming_ids: set[str] = field(default_factory=set)
+    seen: int = 0                # wie viele Einträge der aktuellen Sortierung bereits übernommen wurden (für max_videos_per_site)
+    pool: list[VideoItem] = field(default_factory=list)  # Top-N Kandidaten (für Wiederholung innerhalb des Limits)
     next_page: int = 1
     last_refresh: float = 0.0
     last_error: str = ""
@@ -146,6 +148,8 @@ class PlaylistManager:
             rt = self.runtime(site_id)
             rt.upcoming.clear()
             rt.upcoming_ids.clear()
+            rt.seen = 0
+            rt.pool.clear()
             rt.next_page = 1
             rt.last_refresh = 0.0
             rt.failed.clear()
@@ -181,11 +185,18 @@ class PlaylistManager:
                 now = time.time()
                 rt.upcoming.clear()
                 rt.upcoming_ids.clear()
+                rt.seen = 0
+                rt.pool.clear()
+                cap = self.max_videos_per_site()
                 for it in items:
                     if it.id in rt.upcoming_ids:
                         continue
+                    if cap and rt.seen >= cap:
+                        break
                     rt.upcoming.append(it)
                     rt.upcoming_ids.add(it.id)
+                    rt.pool.append(it)
+                    rt.seen += 1
                 rt.next_page = 2 if items else 1
                 rt.last_refresh = now
                 rt.last_success = now
@@ -211,6 +222,13 @@ class PlaylistManager:
             return max(0.0, float(self.store.settings.get("max_video_minutes", 0) or 0) * 60.0)
         except Exception:
             return 0.0
+
+    def max_videos_per_site(self) -> int:
+        """0 = unbegrenzt; sonst nur die ersten N Videos der Sortierung pro Seite verwenden."""
+        try:
+            return max(0, int(self.store.settings.get("max_videos_per_site", 0) or 0))
+        except Exception:
+            return 0
 
     def _too_short(self, rt: SiteRuntime, item: VideoItem) -> bool:
         if item.id in rt.filtered:
@@ -316,10 +334,13 @@ class PlaylistManager:
                 # Neuer Durchlauf: oben in der aktuellen Sortierung beginnen.
                 rt.upcoming.clear()
                 rt.upcoming_ids.clear()
+                rt.seen = 0
+                rt.pool.clear()
                 rt.next_page = 1
                 rt.last_refresh = now
                 log.debug("%s: Liste wird neu geladen (Sortierung %s)", site["name"], sort_key)
 
+            cap = self.max_videos_per_site()
             fallback: list[VideoItem] = []
             pages_fetched = 0
             wraps = 0
@@ -342,6 +363,9 @@ class PlaylistManager:
                         continue
                     return self._take(rt, it)
 
+                if cap and rt.seen >= cap:
+                    # Nur die Top-N werden verwendet – keine weiteren Seiten holen.
+                    break
                 if pages_fetched >= MAX_PAGES_PER_PICK or wraps >= 2:
                     break
 
@@ -376,16 +400,28 @@ class PlaylistManager:
                     rt.last_refresh = time.time()
                     rt.upcoming.clear()
                     rt.upcoming_ids.clear()
+                    rt.seen = 0
+                    rt.pool.clear()
                     continue
                 rt.next_page = page + 1
                 for it in items:
                     if it.id in rt.upcoming_ids:
                         continue
+                    if cap and rt.seen >= cap:
+                        break
                     rt.upcoming.append(it)
                     rt.upcoming_ids.add(it.id)
+                    rt.pool.append(it)
+                    rt.seen += 1
 
             # 3) Nichts Neues gefunden → wiederholen (älteste/bereits gespielte Kandidaten freigeben)
-            for it in fallback:
+            replay_pool = fallback if fallback else (rt.pool if cap else [])
+            # Ältestes zuerst, damit die Wiederholung fair durchrotiert statt am ersten hängen zu bleiben.
+            ordered = sorted(
+                replay_pool,
+                key=lambda it: (rt.history.get(it.id) is None, rt.history.get(it.id, 0.0)),
+            )
+            for it in ordered:
                 if self._is_failed(rt, it.id):
                     continue
                 if self._too_short(rt, it) or self._too_long(rt, it):
