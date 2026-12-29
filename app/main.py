@@ -74,7 +74,7 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.6"
+APP_VERSION = "1.45.7"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -687,6 +687,18 @@ async def api_site_refresh(site_id: str) -> dict[str, Any]:
     app.state.manager.preloader.reset_site(site_id)
     app.state.manager.kick()
     return {"ok": True}
+
+
+@app.post("/api/history/clear")
+async def api_history_clear() -> dict[str, Any]:
+    """Gespielte Videos aller Seiten vergessen: Auswahl beginnt wieder oben in der Sortierung."""
+    scheduler: PlaylistManager = app.state.scheduler
+    manager: WorkerManager = app.state.manager
+    await scheduler.reset_all(clear_history=True)
+    manager.preloader.reset_all()
+    manager.reset_random_start()
+    manager.kick()
+    return {"ok": True, "cleared": True}
 
 
 @app.post("/api/sites/test")

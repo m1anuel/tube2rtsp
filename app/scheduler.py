@@ -154,9 +154,9 @@ class PlaylistManager:
                 rt.history.clear()
         self._save_history()
 
-    async def reset_all(self) -> None:
+    async def reset_all(self, clear_history: bool = False) -> None:
         for site in self.store.sites:
-            await self.reset_site(site["id"], clear_history=False)
+            await self.reset_site(site["id"], clear_history=clear_history)
 
     async def refresh_all_lists(self) -> int:
         """Alle aktivierten Listen neu laden (Seite 1) und die Auswahl wieder oben beginnen lassen."""

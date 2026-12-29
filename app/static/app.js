@@ -80,6 +80,8 @@
       rtsp_port_pre: 'Der RTSP-Port (',
       rtsp_port_post: ') wird im Container/Template festgelegt.',
       btn_save_settings: 'Einstellungen speichern',
+      btn_clear_history: 'Gespielte vergessen',
+      toast_history_cleared: 'Verlauf geleert – alle Seiten beginnen wieder oben in der Sortierung.',
       logs_eyebrow: 'Diagnose',
       logs_title: 'Logs',
       log_level_title: 'Mindest-Level',
@@ -356,6 +358,8 @@
       rtsp_port_pre: 'The RTSP port (',
       rtsp_port_post: ') is set in the container/template.',
       btn_save_settings: 'Save settings',
+      btn_clear_history: 'Forget played',
+      toast_history_cleared: 'History cleared – all sites start again at the top of their sort order.',
       logs_eyebrow: 'Diagnostics',
       logs_title: 'Logs',
       log_level_title: 'Minimum level',
@@ -2155,6 +2159,21 @@
     $('#sites-list').addEventListener('click', onSitesClick);
     $('#sites-list').addEventListener('change', onSitesChange);
     $('#settings-form').addEventListener('submit', onSettingsSubmit);
+    $('#btn-clear-history').addEventListener('click', async () => {
+      const btn = $('#btn-clear-history');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await api('/api/history/clear', { method: 'POST' });
+        toast(t('toast_history_cleared'));
+        await refreshStatus();
+        refreshBurst();
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
     async function playPlaylistItem(uid) {
       if (!uid) return;
       try {
