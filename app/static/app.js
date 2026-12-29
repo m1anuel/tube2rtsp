@@ -978,20 +978,20 @@
     if (status === 'playing' && mt.live === false) { pcls = 'pill-amber'; ptext = t('mix_pill_wait_publisher'); }
     const clients = viewerClients(mt);
     const viewers = mt.readers === 1 ? t('viewers_one') : t('viewers_many', { n: mt.readers });
-    const lineFor = (c) => {
-      const ip = String(c.ip || '');
+    const clientHtml = (c) => {
+      const ip = esc(String(c.ip || ''));
       const proto = String(c.protocol || '').trim().toUpperCase();
-      return proto ? `${ip} · ${proto}` : ip;
+      return proto ? `${ip} · <span class="pill-proto">${esc(proto)}</span>` : ip;
     };
     const multiLine = !!(status === 'playing' && mt.readers > 1);
     pill.className = 'pill ' + pcls + (multiLine ? ' pill-multi' : '');
     if (multiLine) {
-      const ipLines = clients.map((c) => `<span class="pill-ip">${esc(lineFor(c))}</span>`).join('');
+      const ipLines = clients.map((c) => `<span class="pill-ip">${clientHtml(c)}</span>`).join('');
       pill.innerHTML = `<span class="dot"></span><span class="pill-body"><span class="pill-text">${esc(ptext)} · ${esc(viewers)}</span>${ipLines}</span>`;
     } else {
-      const clientLine = clients.length ? ` · ${esc(lineFor(clients[0]))}` : '';
-      const pillText = `${ptext}${(status === 'playing' && mt.readers) ? ` · ${viewers}${clientLine}` : ''}`;
-      pill.innerHTML = `<span class="dot"></span><span class="pill-text">${esc(pillText)}</span>`;
+      const head = `${ptext}${(status === 'playing' && mt.readers) ? ` · ${viewers}` : ''}`;
+      const clientLine = clients.length ? ` · ${clientHtml(clients[0])}` : '';
+      pill.innerHTML = `<span class="dot"></span><span class="pill-text">${esc(head)}${clientLine}</span>`;
     }
     pill.title = (status === 'playing' && mt.readers && clients.length) ? viewerTitle(clients) : '';
 
