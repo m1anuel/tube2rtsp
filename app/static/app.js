@@ -933,7 +933,7 @@
       const key = ip + '|' + ua;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ ip, ua, device: viewerDevice(ua) });
+      out.push({ ip, ua, device: viewerDevice(ua), protocol: String((c && c.protocol) || '').trim() });
     }
     return out;
   }
