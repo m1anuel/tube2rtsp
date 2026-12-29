@@ -75,8 +75,6 @@
       set_rotation_random_tip: 'Seitenrotation: Zufall (jede andere aktive Seite zufällig)',
       set_ondemand_label: 'On-Demand-Nachlauf',
       set_ondemand_help: 'Minuten ohne Zuschauer, bevor On-Demand-Streams stoppen (Mix bei On-Demand + Seitenkanäle).',
-      chk_mix: 'Mix-Kanal aktiv',
-      chk_mix_help: 'Schaltet den Mix-Kanal ein oder aus.',
       chk_mix_ondemand: 'Mix-Kanal On-Demand (startet bei Zugriff, stoppt ohne Zuschauer)',
       chk_preload: 'Vorladen aktiv',
       chk_preload_help: 'Baut den Vorrat kommender Videos im Hintergrund auf.',
@@ -361,8 +359,6 @@
       set_rotation_random_tip: 'Site rotation: random (pick a random other active site)',
       set_ondemand_label: 'On-demand grace period',
       set_ondemand_help: 'Minutes without viewers before on-demand streams stop (mix when on-demand + site channels).',
-      chk_mix: 'Mix channel enabled',
-      chk_mix_help: 'Enables or disables the mix channel.',
       chk_mix_ondemand: 'Mix channel on-demand (starts on access, stops without viewers)',
       chk_preload: 'Preload enabled',
       chk_preload_help: 'Builds the pool of upcoming videos in the background.',
@@ -1619,7 +1615,6 @@
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
     $('#set-ondemand-min').value = settings.ondemand_minutes ?? 5;
     $('#set-preload-enabled').checked = settings.preload_enabled !== false;
-    $('#set-mix-enabled').checked = settings.mix_enabled !== false;
     $('#set-reencode').checked = settings.reencode_fallback !== false;
     updatePreloadCountState();
     $('#set-port').textContent = settings.rtsp_port ?? 8554;
@@ -1645,7 +1640,6 @@
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
       ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-ondemand-min').value, 10) || 5) / 5) * 5)),
       preload_enabled: $('#set-preload-enabled').checked,
-      mix_enabled: $('#set-mix-enabled').checked,
       reencode_fallback: $('#set-reencode').checked,
     };
     try {
