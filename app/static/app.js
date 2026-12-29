@@ -22,6 +22,8 @@
       mix_seek_title: 'Klicken, ziehen oder Pfeiltasten zum Spulen',
       pl_play_title: 'Dieses Video als Nächstes abspielen',
       toast_play_selected: 'Spiele „{title}“ als Nächstes.',
+      pl_skip_title: 'Überspringen und als gespielt merken',
+      toast_skip: 'Übersprungen: {title}',
       mix_up_next: 'Danach',
       rotation_state_order: 'Nacheinander',
       rotation_state_random: 'Gemischt (Zufall)',
@@ -306,6 +308,8 @@
       mix_seek_title: 'Click, drag, or use arrow keys to seek',
       pl_play_title: 'Play this video next',
       toast_play_selected: 'Playing “{title}” next.',
+      pl_skip_title: 'Skip and mark as played',
+      toast_skip: 'Skipped: {title}',
       mix_up_next: 'Up next',
       rotation_state_order: 'One after another',
       rotation_state_random: 'Mixed (random)',
@@ -893,6 +897,7 @@
   const ICON_SPINNER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/></svg>';
   const ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
   const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  const ICON_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
   const ICON_WAIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
 
   function stepPhase(detail, fallback = 'processing') {
@@ -1258,12 +1263,15 @@
       const thumb = (p.has_thumb && p.uid)
         ? `<img class="pl-thumb" src="/api/thumb?uid=${encodeURIComponent(p.uid)}" alt="" loading="lazy" onerror="this.remove()">`
         : '';
+      const skipBtn = p.uid
+        ? `<button type="button" class="pl-skip" data-skip-uid="${esc(p.uid)}" title="${esc(t('pl_skip_title'))}" aria-label="${esc(t('pl_skip_title'))}">${ICON_X}</button>`
+        : '';
       return `<li${attrs}>`
         + `<span class="pl-idx">${idx + 1}</span>`
         + `<span class="pl-thumb-wrap" aria-hidden="true"><span class="pl-thumb-ph">▶</span>${thumb}</span>`
         + `<div class="pl-body"><div class="pl-line">${badge}<span class="p-site">${esc(p.site_name || '')}</span>${dur}</div>`
         + `<div class="pl-title">${esc(p.title || '')}</div></div>`
-        + `<span class="pl-status">${state}</span></li>`;
+        + `<span class="pl-status">${state}${skipBtn}</span></li>`;
     };
     playlistEl.innerHTML = playlistItems.length
       ? playlistItems.map((p, idx) => playlistItemHtml(p, idx)).join('')
@@ -2208,6 +2216,15 @@
         refreshBurst();
       } catch (err) { toast(err.message, true); }
     }
+    async function skipPlaylistItem(uid) {
+      if (!uid) return;
+      try {
+        const res = await api('/api/mix/skip-video', { method: 'POST', body: JSON.stringify({ uid }) });
+        toast(t('toast_skip', { title: String(res.title || '').slice(0, 60) }));
+        await refreshStatus();
+        refreshBurst();
+      } catch (err) { toast(err.message, true); }
+    }
     const seekTrack = $('#mix-progress-track');
     if (seekTrack) {
       const ratioAt = (e) => {
@@ -2260,6 +2277,11 @@
       });
     }
     $('#mix-playlist').addEventListener('click', (e) => {
+      const skipBtn = e.target.closest('.pl-skip');
+      if (skipBtn) {
+        skipPlaylistItem(skipBtn.dataset.skipUid);
+        return;
+      }
       const item = e.target.closest('.pl-item.is-selectable');
       if (!item) return;
       playPlaylistItem(item.dataset.playUid);

@@ -286,6 +286,24 @@ class PlaylistManager:
         self.in_use.discard(item.uid)
         self._save_history()
 
+    def mark_played_uid(self, uid: str) -> bool:
+        """Video anhand seiner uid (site_id:video_id) als gespielt merken."""
+        site_id, sep, vid = uid.partition(":")
+        if not sep or not vid:
+            return False
+        rt = self.runtimes.get(site_id)
+        if rt is None:
+            return False
+        now = time.time()
+        rt.history[vid] = now
+        rt.history.move_to_end(vid)
+        self._trim_history(rt)
+        rt.failed.pop(vid, None)
+        rt.picks += 1
+        self.in_use.discard(uid)
+        self._save_history()
+        return True
+
     def mark_failed(self, item: VideoItem, error: str = "") -> None:
         rt = self.runtime(item.site_id)
         count, _ = rt.failed.get(item.id, (0, 0.0))

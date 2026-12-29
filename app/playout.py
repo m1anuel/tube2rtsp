@@ -812,6 +812,31 @@ class StreamWorker:
     def _queued_segments(self) -> list[Segment]:
         return list(self.queue._queue)
 
+    def skip_queued_real(self, uid: str) -> dict[str, Any] | None:
+        """Ein fertiges, wartendes Segment entfernen (für „Überspringen & als gespielt merken")."""
+        if self.kind != "mix":
+            return None
+        segs = self._queued_segments()
+        target = next(
+            (s for s in segs if s.uid == uid and not s.info.get("system") and not s.info.get("repeat_copy")),
+            None,
+        )
+        if target is None:
+            return None
+        remaining = [s for s in segs if s.uid != uid]
+        while True:
+            try:
+                self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        for s in remaining:
+            self.queue.put_nowait(s)
+        self.pending_infos.clear()
+        for s in remaining:
+            self.pending_infos.append(dict(s.info))
+        self._discard_segment(target)
+        return dict(target.info)
+
     def _drain_queue_for_jump(self) -> None:
         """Wartende Vorschau-Segmente vor dem Playlist-Ziel verwerfen (ohne Rotations-Rücknahme)."""
         while True:
@@ -5118,6 +5143,36 @@ class WorkerManager:
                 "ok": True, "uid": uid, "title": target.item.title,
                 "site_name": site_name, "immediate": False,
             }
+
+    async def skip_upcoming(self, uid: str) -> dict[str, Any]:
+        """Video aus der Playlist entfernen und als gespielt merken (kommt so schnell nicht wieder)."""
+        async with self._lock:
+            uid = str(uid or "")
+            preload = self.preloader
+            entry = preload.entries.get(uid)
+            worker = self.workers.get(MIX_STREAM)
+            title = ""
+            site_name = ""
+
+            if entry is not None:
+                title = entry.item.title
+                site_name = entry.item.site_name
+                # Nur noch nicht vom Worker beanspruchte Einträge lassen sich aus dem Vorrat werfen.
+                if not entry.claimed and not entry.in_use:
+                    preload.discard_uid(uid)
+            elif worker is not None and worker.kind == "mix" and worker.is_running():
+                info = worker.skip_queued_real(uid)
+                if info is None:
+                    return {"ok": False, "detail": "Video nicht mehr in der Playlist."}
+                title = str(info.get("title") or "")
+                site_name = str(info.get("site_name") or "")
+            else:
+                return {"ok": False, "detail": "Video nicht mehr in der Playlist."}
+
+            self.scheduler.mark_played_uid(uid)
+            self.kick()
+            log.info("[mix] Playlist übersprungen: %s", title[:70])
+            return {"ok": True, "uid": uid, "title": title, "site_name": site_name}
 
     async def switch_to_site(self, site_id: str) -> dict[str, Any]:
         """Mix-Kanal sanft auf eine bestimmte aktivierte Seite umschalten (Stream bleibt verbunden)."""

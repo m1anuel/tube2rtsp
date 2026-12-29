@@ -74,7 +74,7 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.17"
+APP_VERSION = "1.45.18"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -840,6 +840,14 @@ async def api_mix_play_video(body: dict[str, Any] = Body(...)) -> dict[str, Any]
     res = await app.state.manager.play_upcoming(str(body.get("uid") or ""))
     if not res.get("ok"):
         raise HTTPException(status_code=409, detail=res.get("detail") or "Video kann nicht abgespielt werden")
+    return res
+
+
+@app.post("/api/mix/skip-video")
+async def api_mix_skip_video(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    res = await app.state.manager.skip_upcoming(str(body.get("uid") or ""))
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("detail") or "Video kann nicht entfernt werden")
     return res
 
 
