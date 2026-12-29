@@ -575,7 +575,36 @@ small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; display: blo
 .field.checks { gap: 9px; }
 .check { display: flex; align-items: flex-start; gap: 8px; font-size: 0.84rem; cursor: pointer; color: var(--text); }
 .check input { margin-top: 2px; }
-.settings-actions { grid-column: 1 / -1; display: flex; gap: 10px; align-items: center; }
+.settings-actions { grid-column: 1 / -1; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+/* Einstellungen: Gruppen, Einheiten, Schalter */
+.settings-group { grid-column: 1 / -1; margin: 2px 0 -6px; }
+.settings-group:first-child { margin-top: 0; }
+.settings-group h3 {
+  font-size: 0.82rem; font-weight: 650; color: var(--text); letter-spacing: 0.02em;
+  display: flex; align-items: center; gap: 10px; margin: 0;
+}
+.settings-group h3::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+.input-wrap { position: relative; display: block; }
+.input-wrap input { padding-right: 4.4rem; }
+.input-wrap .unit {
+  position: absolute; right: 11px; top: 50%; transform: translateY(-50%);
+  color: var(--faint); font-size: 0.76rem; font-weight: 600; pointer-events: none;
+}
+
+.field.toggle { flex-direction: row; align-items: flex-start; gap: 12px; padding-top: 2px; }
+.field.toggle .switch { margin-top: 2px; }
+.field.toggle .toggle-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.field.toggle .toggle-body > span { font-size: 0.82rem; font-weight: 600; color: #cdd4e1; }
+
+input:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.settings-foot {
+  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 14px;
+  padding-top: 16px; border-top: 1px solid var(--border); margin-top: 6px;
+}
+.settings-foot .rtsp-note { font-size: 0.78rem; color: var(--muted); }
 
 /* ------------------------------------------------------------------ Logs */
 .logs-controls { display: flex; gap: 8px; align-items: center; }

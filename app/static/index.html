@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="doc_title">tube2rtsp – Web-Videos als RTSP-Kanal</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=46">
+  <link rel="stylesheet" href="/static/style.css?v=47">
 </head>
 <body>
   <header class="topbar">
@@ -164,68 +164,130 @@
         </div>
       </div>
       <form id="settings-form" class="form-grid settings-grid" autocomplete="off">
+        <div class="settings-group">
+          <h3 data-i18n="settings_group_playlist">Playlist &amp; Auswahl</h3>
+        </div>
+
         <label class="field">
           <span data-i18n="set_quality_label">Videoqualität</span>
           <select id="set-quality" name="video_quality"></select>
-          <small data-i18n="set_quality_help">Gilt für Auflösungs-/Qualitätsauswahl der Quellen.</small>
+          <small data-i18n="set_quality_help">Auflösung und Qualität der Quellen.</small>
         </label>
         <label class="field">
-          <span data-i18n="set_refresh_label">Listen neu laden alle (Minuten)</span>
-          <input id="set-refresh" name="refresh_interval_minutes" type="number" min="10" max="1440" step="10">
-          <small data-i18n="set_refresh_help">Die Listen werden automatisch im Hintergrund neu geladen; danach beginnt die Auswahl wieder oben in der gewählten Sortierung.</small>
+          <span data-i18n="set_refresh_label">Listen neu laden</span>
+          <span class="input-wrap">
+            <input id="set-refresh" name="refresh_interval_minutes" type="number" min="10" max="1440" step="10">
+            <span class="unit">Min</span>
+          </span>
+          <small data-i18n="set_refresh_help">Alle X Minuten werden die Listen neu geladen.</small>
         </label>
         <label class="field">
-          <span data-i18n="set_history_label">Verlauf: zuletzt Gespieltes überspringen (pro Seite)</span>
+          <span data-i18n="set_history_label">Verlauf: Gespieltes überspringen</span>
           <input id="set-history" name="history_size" type="number" min="0" max="5000" step="10">
-          <small data-i18n="set_history_help">So viele bereits gespielte Videos werden pro Seite nicht wiederholt.</small>
+          <small data-i18n="set_history_help">So viele gespielte Videos pro Seite überspringen.</small>
         </label>
         <label class="field">
           <span data-i18n="set_max_videos_label">Max. Videos pro Seite (Top N)</span>
           <input id="set-max-videos" name="max_videos_per_site" type="number" min="0" max="5000" step="5">
-          <small data-i18n="set_max_videos_help">Nur die ersten N Videos der Sortierung verwenden und darin bleiben (0 = unbegrenzt, ganze Liste).</small>
+          <small data-i18n="set_max_videos_help">Nur die ersten N der Sortierung verwenden. 0 = unbegrenzt.</small>
         </label>
         <label class="field">
-          <span data-i18n="set_min_label">Mindestdauer der Videos (Minuten)</span>
-          <input id="set-min-duration" name="min_video_minutes" type="number" min="0" max="600" step="1">
-          <small data-i18n="set_min_help">Videos, die kürzer sind, werden bei der Auswahl übersprungen (0 = keine Mindestdauer).</small>
+          <span data-i18n="set_min_label">Mindestdauer</span>
+          <span class="input-wrap">
+            <input id="set-min-duration" name="min_video_minutes" type="number" min="0" max="600" step="1">
+            <span class="unit">Min</span>
+          </span>
+          <small data-i18n="set_min_help">Kürzere Videos überspringen. 0 = aus.</small>
         </label>
         <label class="field">
-          <span data-i18n="set_max_label">Maximaldauer der Videos (Minuten)</span>
-          <input id="set-max-duration" name="max_video_minutes" type="number" min="0" max="600" step="1">
-          <small data-i18n="set_max_help">Videos, die länger sind, werden bei der Auswahl übersprungen (0 = keine Maximaldauer).</small>
+          <span data-i18n="set_max_label">Maximaldauer</span>
+          <span class="input-wrap">
+            <input id="set-max-duration" name="max_video_minutes" type="number" min="0" max="600" step="1">
+            <span class="unit">Min</span>
+          </span>
+          <small data-i18n="set_max_help">Längere Videos überspringen. 0 = aus.</small>
         </label>
         <label class="field">
           <span data-i18n="set_videos_before_switch_label">Videos vor Seitenwechsel</span>
           <input id="set-videos-before-switch" name="videos_before_site_switch" type="number" min="1" max="999" step="1">
-          <small data-i18n="set_videos_before_switch_help">Gilt global für alle Seiten: So viele Videos laufen pro Seite im Mix, bevor zur nächsten Seite gewechselt wird (1–999).</small>
+          <small data-i18n="set_videos_before_switch_help">So viele Videos laufen pro Seite, bevor gewechselt wird.</small>
         </label>
-        <label class="field">
-          <span data-i18n="set_audio_sync_label">Tonversatz (Sekunden)</span>
-          <input id="set-audio-sync" name="audio_sync_seconds" type="number" min="-10" max="10" step="0.1" value="0">
-          <small data-i18n="set_audio_sync_help">Verschiebt den Ton relativ zum Bild: positiv = Ton später, negativ = Ton früher (Bereich −10 bis +10; 0 = synchron).</small>
-        </label>
-        <label class="field">
-          <span data-i18n="set_preload_label">Videos vorladen (gesamt)</span>
-          <input id="set-preload-count" name="preload_count" type="number" min="0" max="20" step="1">
-          <small data-i18n="set_preload_help">So viele kommende Videos werden insgesamt vorbereitet – bereits fertige Folgevideos in der Mix-Warteschlange zählen mit. Sind genug Videos da, wird nichts weiter nachgeladen (0 = aus).</small>
-        </label>
-        <label class="field">
-          <span data-i18n="set_download_limit_label">Download-Geschwindigkeit max. (Mbit/s)</span>
-          <input id="set-download-limit" name="download_limit_mbps" type="number" min="0" max="10000" step="10">
-          <small data-i18n="set_download_limit_help">Globales Limit für alle Downloads (Vorladen und Wiedergabe) in Mbit/s – wie die Angabe beim Internetanschluss. Das jeweils nächste Video lädt ohne Limit, weitere Vorladungen werden gedrosselt. 0 = unbegrenzt; parallele Verbindungen teilen sich das Limit.</small>
-        </label>
-        <label class="field">
-          <span data-i18n="set_ondemand_label">On-Demand (Minuten)</span>
-          <input id="set-ondemand-min" name="ondemand_minutes" type="number" min="5" max="1440" step="5">
-          <small data-i18n="set_ondemand_help">Gilt für Mix- und Seitenkanäle: So viele Minuten laufen On-Demand-Streams nach dem Trennen des letzten Zuschauers weiter, bevor sie stoppen (einstellbar in 5-Minuten-Schritten).</small>
-        </label>
-        <div class="field checks">
-          <label class="check"><input id="set-reencode" name="reencode_fallback" type="checkbox"> <span data-i18n="chk_reencode">Unbekannte Video-Codecs notfalls zu H.264 wandeln</span></label>
-          <small><span data-i18n="rtsp_port_pre">Der RTSP-Port (</span><span id="set-port">8554</span><span data-i18n="rtsp_port_post">) wird im Container/Template festgelegt.</span></small>
+
+        <div class="settings-group">
+          <h3 data-i18n="settings_group_preload">Vorladen &amp; Netzwerk</h3>
         </div>
-        <div class="settings-actions">
-          <button class="btn btn-primary" type="submit" data-i18n="btn_save_settings">Einstellungen speichern</button>
-          <button id="btn-clear-history" class="btn" type="button" data-i18n="btn_clear_history">Gespielte vergessen</button>
+
+        <div class="field toggle">
+          <span class="switch">
+            <input id="set-preload-enabled" name="preload_enabled" type="checkbox" checked>
+            <span class="slider"></span>
+          </span>
+          <div class="toggle-body">
+            <span data-i18n="chk_preload">Vorladen aktiv</span>
+            <small data-i18n="chk_preload_help">Baut den Vorrat im Hintergrund auf.</small>
+          </div>
+        </div>
+        <label class="field">
+          <span data-i18n="set_preload_label">Videos vorladen</span>
+          <input id="set-preload-count" name="preload_count" type="number" min="0" max="20" step="1">
+          <small data-i18n="set_preload_help">So viele kommende Videos werden vorbereitet. 0 = aus.</small>
+        </label>
+        <label class="field">
+          <span data-i18n="set_download_limit_label">Download-Geschwindigkeit max.</span>
+          <span class="input-wrap">
+            <input id="set-download-limit" name="download_limit_mbps" type="number" min="0" max="10000" step="10">
+            <span class="unit">Mbit/s</span>
+          </span>
+          <small data-i18n="set_download_limit_help">Limit für alle Downloads. 0 = unbegrenzt.</small>
+        </label>
+
+        <div class="settings-group">
+          <h3 data-i18n="settings_group_playback">Wiedergabe &amp; Mix</h3>
+        </div>
+
+        <label class="field">
+          <span data-i18n="set_audio_sync_label">Tonversatz</span>
+          <span class="input-wrap">
+            <input id="set-audio-sync" name="audio_sync_seconds" type="number" min="-10" max="10" step="0.1">
+            <span class="unit">s</span>
+          </span>
+          <small data-i18n="set_audio_sync_help">Positiv = Ton später, negativ = früher. 0 = synchron.</small>
+        </label>
+        <div class="field toggle">
+          <span class="switch">
+            <input id="set-mix-enabled" name="mix_enabled" type="checkbox" checked>
+            <span class="slider"></span>
+          </span>
+          <div class="toggle-body">
+            <span data-i18n="chk_mix">Mix-Kanal aktiv</span>
+            <small data-i18n="chk_mix_help">Schaltet den Mix-Kanal ein oder aus.</small>
+          </div>
+        </div>
+        <label class="field">
+          <span data-i18n="set_ondemand_label">On-Demand-Nachlauf</span>
+          <span class="input-wrap">
+            <input id="set-ondemand-min" name="ondemand_minutes" type="number" min="5" max="1440" step="5">
+            <span class="unit">Min</span>
+          </span>
+          <small data-i18n="set_ondemand_help">Minuten ohne Zuschauer, bevor Streams stoppen.</small>
+        </label>
+        <div class="field toggle">
+          <span class="switch">
+            <input id="set-reencode" name="reencode_fallback" type="checkbox">
+            <span class="slider"></span>
+          </span>
+          <div class="toggle-body">
+            <span data-i18n="chk_reencode">Codec-Fallback auf H.264</span>
+            <small data-i18n="chk_reencode_help">Wandelt unbekannte Codecs notfalls um.</small>
+          </div>
+        </div>
+
+        <div class="settings-foot">
+          <div class="rtsp-note"><span data-i18n="rtsp_port_pre">Der RTSP-Port (</span><span id="set-port">8554</span><span data-i18n="rtsp_port_post">) wird im Container/Template festgelegt.</span></div>
+          <div class="settings-actions">
+            <button class="btn btn-primary" type="submit" data-i18n="btn_save_settings">Einstellungen speichern</button>
+            <button id="btn-clear-history" class="btn" type="button" data-i18n="btn_clear_history">Gespielte vergessen</button>
+          </div>
         </div>
       </form>
     </section>
@@ -280,6 +342,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=64"></script>
+  <script src="/static/app.js?v=65"></script>
 </body>
 </html>
