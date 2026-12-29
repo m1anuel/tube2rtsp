@@ -18,6 +18,7 @@
       mix_now: 'Läuft gerade',
       mix_rotation: 'Rotation',
       mix_next: 'Nächstes',
+      pl_now: 'läuft',
       mix_playlist: 'Playlist',
       mix_seek_title: 'Klicken, ziehen oder Pfeiltasten zum Spulen',
       pl_play_title: 'Dieses Video als Nächstes abspielen',
@@ -302,6 +303,7 @@
       mix_now: 'Now playing',
       mix_rotation: 'Rotation',
       mix_next: 'Next',
+      pl_now: 'now',
       mix_playlist: 'Playlist',
       mix_seek_title: 'Click, drag, or use arrow keys to seek',
       pl_play_title: 'Play this video next',
@@ -894,6 +896,7 @@
   const ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
   const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
   const ICON_WAIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+  const ICON_PLAY = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
 
   function stepPhase(detail, fallback = 'processing') {
     const d = String(detail || '').trim().toLowerCase();
@@ -1222,10 +1225,20 @@
       }).join('');
     }
 
-    // Playlist unter „Läuft gerade“: Nächstes + Danach in einer Liste
+    // Playlist unter „Läuft gerade“: aktuelles Video + Nächstes + Danach
     const playlistEl = $('#mix-playlist');
     const upcoming = Array.isArray(mt.upcoming) ? mt.upcoming : (mt.pending || []);
-    const playlistItems = upcoming.slice();
+    const hasCurrent = !!(cur && !cur.system);
+    const playlistItems = [];
+    if (hasCurrent) {
+      playlistItems.push({
+        uid: cur.uid || '', title: cur.title || '', site_id: cur.site_id || '',
+        site_name: cur.site_name || '', duration: cur.duration ?? '',
+        state: 'playing', phase: 'playing', pct: null, detail: '',
+        has_thumb: !!cur.has_thumb, is_current: true,
+      });
+    }
+    playlistItems.push(...upcoming.slice());
     if (!playlistItems.length && mt.prefetch && mt.prefetch.title) {
       const pf = mt.prefetch;
       playlistItems.push({
@@ -1233,6 +1246,7 @@
         phase: prefetchPhase(pf), pct: pf.pct, detail: pf.detail || '',
       });
     }
+    const nextIdx = hasCurrent ? 1 : 0;
     const playlistItemHtml = (p, idx) => {
       let dur = '';
       if (p.duration !== null && p.duration !== undefined && p.duration !== '') {
@@ -1246,15 +1260,23 @@
         else if (p.state === 'preparing') phase = stepPhase(p.detail, 'processing');
         else phase = 'ready';
       }
-      let state = phaseIcon(phase);
-      if (phase === 'loading' && p.pct !== null && p.pct !== undefined) {
-        state += `<span class="p-pct">${p.pct} %</span>`;
+      let state;
+      if (p.is_current) {
+        const label = esc(t('pl_now'));
+        state = `<span class="p-icon p-play" role="img" title="${label}" aria-label="${label}">${ICON_PLAY}</span><span class="p-now">${label}</span>`;
+      } else {
+        state = phaseIcon(phase);
+        if (phase === 'loading' && p.pct !== null && p.pct !== undefined) {
+          state += `<span class="p-pct">${p.pct} %</span>`;
+        }
       }
-      const badge = idx === 0 ? `<span class="pl-next-badge">${esc(t('mix_next'))}</span>` : '';
-      const selectable = !!(p.uid && phase === 'ready');
+      const badge = p.is_current
+        ? `<span class="pl-now-badge">${esc(t('pl_now'))}</span>`
+        : (idx === nextIdx ? `<span class="pl-next-badge">${esc(t('mix_next'))}</span>` : '');
+      const selectable = !p.is_current && !!(p.uid && phase === 'ready');
       const attrs = selectable
-        ? ` class="pl-item is-selectable${idx === 0 ? ' is-next' : ''}" data-play-uid="${esc(p.uid)}" role="button" tabindex="0" title="${esc(t('pl_play_title'))}" aria-label="${esc(t('pl_play_title') + ': ' + (p.title || ''))}"`
-        : ` class="pl-item${idx === 0 ? ' is-next' : ''}"`;
+        ? ` class="pl-item is-selectable${idx === nextIdx ? ' is-next' : ''}" data-play-uid="${esc(p.uid)}" role="button" tabindex="0" title="${esc(t('pl_play_title'))}" aria-label="${esc(t('pl_play_title') + ': ' + (p.title || ''))}"`
+        : ` class="pl-item${p.is_current ? ' is-current' : (idx === nextIdx ? ' is-next' : '')}"`;
       const thumb = (p.has_thumb && p.uid)
         ? `<img class="pl-thumb" src="/api/thumb?uid=${encodeURIComponent(p.uid)}" alt="" loading="lazy" onerror="this.remove()">`
         : '';
