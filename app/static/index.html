@@ -159,8 +159,11 @@
             <button id="btn-toggle-settings" class="btn-toggle-chevron" type="button" aria-expanded="true" aria-controls="settings-form" title="Einklappen">
               <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </button>
-            <h2 data-i18n="settings_title">Wiedergabe &amp; Playlist</h2>
+            <h2 data-i18n="settings_title">Wiedergabe &amp; Auswahl</h2>
           </div>
+        </div>
+        <div class="section-actions">
+          <button id="btn-clear-history" class="btn" type="button" data-i18n="btn_clear_history">Gespielte vergessen</button>
         </div>
       </div>
       <form id="settings-form" class="form-grid settings-grid" autocomplete="off">
@@ -276,7 +279,6 @@
           <div class="rtsp-note"><span data-i18n="rtsp_port_pre">Der RTSP-Port (</span><span id="set-port">8554</span><span data-i18n="rtsp_port_post">) wird im Container/Template festgelegt.</span></div>
           <div class="settings-actions">
             <button class="btn btn-primary" type="submit" data-i18n="btn_save_settings">Einstellungen speichern</button>
-            <button id="btn-clear-history" class="btn" type="button" data-i18n="btn_clear_history">Gespielte vergessen</button>
           </div>
         </div>
       </form>
@@ -332,6 +334,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=66"></script>
+  <script src="/static/app.js?v=67"></script>
 </body>
 </html>

@@ -845,6 +845,8 @@
     const label = collapsed ? t('settings_expand') : t('settings_collapse');
     btn.title = label;
     btn.setAttribute('aria-label', label);
+    const clearBtn = $('#btn-clear-history');
+    if (clearBtn) clearBtn.classList.toggle('hidden', collapsed);
     if (persist) {
       try { localStorage.setItem('tube2rtsp_settings_collapsed', collapsed ? '1' : '0'); } catch (e) { /* ignore */ }
     }
