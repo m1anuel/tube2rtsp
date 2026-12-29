@@ -1228,17 +1228,7 @@
     // Playlist unter „Läuft gerade“: aktuelles Video + Nächstes + Danach
     const playlistEl = $('#mix-playlist');
     const upcoming = Array.isArray(mt.upcoming) ? mt.upcoming : (mt.pending || []);
-    const hasCurrent = !!(cur && !cur.system);
-    const playlistItems = [];
-    if (hasCurrent) {
-      playlistItems.push({
-        uid: cur.uid || '', title: cur.title || '', site_id: cur.site_id || '',
-        site_name: cur.site_name || '', duration: cur.duration ?? '',
-        state: 'playing', phase: 'playing', pct: null, detail: '',
-        has_thumb: !!cur.has_thumb, is_current: true,
-      });
-    }
-    playlistItems.push(...upcoming.slice());
+    const playlistItems = upcoming.slice();
     if (!playlistItems.length && mt.prefetch && mt.prefetch.title) {
       const pf = mt.prefetch;
       playlistItems.push({
@@ -1246,7 +1236,8 @@
         phase: prefetchPhase(pf), pct: pf.pct, detail: pf.detail || '',
       });
     }
-    const nextIdx = hasCurrent ? 1 : 0;
+    const firstUpcomingIdx = playlistItems.findIndex((p) => !p.is_current);
+    const nextIdx = firstUpcomingIdx === -1 ? 0 : firstUpcomingIdx;
     const playlistItemHtml = (p, idx) => {
       let dur = '';
       if (p.duration !== null && p.duration !== undefined && p.duration !== '') {
