@@ -41,7 +41,10 @@ ONDEMAND_CMD = os.environ.get("ONDEMAND_CMD", "python3 /app/scripts/ondemand.py"
 
 MIX_STREAM = "tube2rtsp"
 PRELOAD_DIR = CACHE_DIR / "preload"
-THUMB_DIR = CACHE_DIR / "thumbs"
+# Version 2: Vorschaubilder werden aus mehreren Zeitpunkten gewählt statt immer bei 1 s
+# (dort sind viele Videos noch schwarz/Intro). Eigener Ordner, damit alte dunkle Bilder
+# beim ersten Start automatisch neu erzeugt werden.
+THUMB_DIR = CACHE_DIR / "thumbs_v2"
 PRELOAD_MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
 SLATE_DURATION = 1.8
 GAP = 0.25
@@ -57,8 +60,116 @@ def thumb_exists(uid: str) -> bool:
     return bool(uid) and thumb_path(uid).is_file()
 
 
-async def generate_thumbnail(media_path: Path, uid: str) -> bool:
-    """Erzeugt ein kleines JPEG-Vorschaubild aus der heruntergeladenen Videodatei."""
+THUMB_KEEP_DAYS = 30
+THUMB_MAX_FILES = 2000
+THUMB_TMP_MAX_AGE = 3600
+
+
+def cleanup_thumb_cache() -> None:
+    """Alte Vorschau-Caches bereinigen: Legacy-Ordner, Temp-Reste, zu alte/zu viele Bilder."""
+    # Vor Version 2 (1-s-Bilder) lag der Cache direkt in cache/thumbs.
+    legacy = CACHE_DIR / "thumbs"
+    if legacy.exists():
+        shutil.rmtree(legacy, ignore_errors=True)
+    if not THUMB_DIR.is_dir():
+        return
+    now = time.time()
+    keep: list[tuple[float, Path]] = []
+    for p in THUMB_DIR.glob("*.jpg"):
+        try:
+            mtime = p.stat().st_mtime
+            if p.name.endswith(".tmp.jpg"):
+                # Reste eines abgebrochenen ffmpeg-Laufs
+                if now - mtime > THUMB_TMP_MAX_AGE:
+                    p.unlink()
+                continue
+            if now - mtime > THUMB_KEEP_DAYS * 86400:
+                p.unlink()
+                continue
+            keep.append((mtime, p))
+        except OSError:
+            continue
+    if len(keep) > THUMB_MAX_FILES:
+        keep.sort(key=lambda item: item[0])
+        for _mtime, p in keep[: len(keep) - THUMB_MAX_FILES]:
+            with contextlib.suppress(OSError):
+                p.unlink()
+
+
+def cleanup_startup_cache() -> None:
+    """Beim Start den gesamten Laufzeit-Cache außer den Vorschaubildern löschen.
+
+    Entfernt streams/, preload/, slate/, alte thumbs/ sowie unbekannte Reste unter
+    cache/. Thumbs_v2 bleibt (wird von cleanup_thumb_cache separat bereinigt).
+    """
+    if CACHE_DIR.is_dir():
+        for entry in list(CACHE_DIR.iterdir()):
+            if entry.name == THUMB_DIR.name:
+                continue
+            try:
+                if entry.is_dir():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink()
+            except OSError:
+                pass
+    cleanup_thumb_cache()
+
+
+def _thumbnail_frame_score(raw: bytes) -> float:
+    """Bewertet ein kleines RGB24-Bild: helle, kontrastreiche Motive statt Schwarz/Intro."""
+    n = len(raw) // 3
+    if n <= 0:
+        return -1.0
+    luma: list[float] = []
+    sat = 0.0
+    dark = 0
+    for i in range(0, n * 3, 3):
+        r, g, b = raw[i], raw[i + 1], raw[i + 2]
+        y = 0.299 * r + 0.587 * g + 0.114 * b
+        luma.append(y)
+        if y < 18.0:
+            dark += 1
+        sat += max(r, g, b) - min(r, g, b)
+    mean = sum(luma) / n
+    var = sum((y - mean) ** 2 for y in luma) / n
+    std = var ** 0.5
+    sat /= n
+    dark_frac = dark / n
+    mid = min(mean, 255.0 - mean)
+    score = std + 0.25 * sat + 0.15 * mid
+    if mean < 12.0 or dark_frac > 0.85:
+        score *= 0.1
+    return score
+
+
+async def _run_capture(cmd: list[str], timeout: float) -> tuple[int, bytes]:
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        return proc.returncode or 0, out
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(BaseException):
+            await proc.wait()
+        return -1, b""
+    except asyncio.CancelledError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(BaseException):
+            await proc.wait()
+        raise
+
+
+async def generate_thumbnail(media_path: Path, uid: str, duration: float = 0.0) -> bool:
+    """Erzeugt ein kleines JPEG-Vorschaubild aus der heruntergeladenen Videodatei.
+
+    Probiert mehrere Zeitpunkte über die Videolänge und nimmt das motivreichste Bild,
+    damit schwarze Fades/Intros am Anfang nicht als Vorschau landen.
+    """
     if not uid or not media_path.is_file():
         return False
     try:
@@ -66,11 +177,54 @@ async def generate_thumbnail(media_path: Path, uid: str) -> bool:
     except Exception:
         return False
     dest = thumb_path(uid)
-    for seek in (1.0, 0.0):
+    if duration <= 0:
+        try:
+            probe = await _ffprobe_json_path(media_path)
+            streams = probe.get("streams") or []
+            v = next((s for s in streams if s.get("codec_type") == "video"), {})
+            duration = float((probe.get("format") or {}).get("duration") or v.get("duration") or 0.0)
+        except Exception:
+            duration = 0.0
+    if duration > 0:
+        last = max(0.0, duration - 0.5)
+        seeks: list[float] = []
+        for frac in (0.08, 0.20, 0.35, 0.50, 0.65, 0.80):
+            t = duration * frac
+            if duration >= 20.0:
+                t = max(2.0, t)
+            t = round(min(t, last), 2)
+            if t not in seeks:
+                seeks.append(t)
+    else:
+        seeks = [5.0, 15.0, 30.0, 60.0, 120.0]
+    # Kleine Rohbilder zum Bewerten; 32x18 RGB reicht für Helligkeit/Kontrast/Farbe.
+    scored: list[tuple[float, float]] = []
+    for t in seeks:
+        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin"]
+        if t > 0:
+            cmd += ["-ss", f"{t:.2f}"]
+        cmd += [
+            "-i", str(media_path), "-frames:v", "1",
+            "-vf", "scale=32:18", "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+        ]
+        try:
+            rc, raw = await _run_capture(cmd, timeout=20.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            continue
+        if rc == 0 and len(raw) >= 32 * 18 * 3:
+            scored.append((_thumbnail_frame_score(raw[: 32 * 18 * 3]), t))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    # Beste Kandidaten zuerst als JPEG schreiben; 0 s als letzter Notnagel.
+    ordered = [t for _, t in scored]
+    if 0.0 not in ordered:
+        ordered.append(0.0)
+    for t in ordered:
         tmp = dest.with_name(f"{dest.stem}.{time.time_ns()}.tmp.jpg")
         cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
-        if seek > 0:
-            cmd += ["-ss", f"{seek:.2f}"]
+        if t > 0:
+            cmd += ["-ss", f"{t:.2f}"]
         cmd += [
             "-i", str(media_path), "-frames:v", "1",
             "-vf", "scale=160:-2", "-q:v", "6", str(tmp),
@@ -3653,6 +3807,40 @@ class PreloadManager:
                 on_site = 0
         return plan
 
+    def cleanup_played(self) -> None:
+        """Schon gespielte/verwaiste Preload-Dateien entfernen, ungespielten Vorrat behalten."""
+        keep_dirs: set[Path] = set()
+        for entry in list(self.entries.values()):
+            if entry.state not in ("waiting", "preparing", "ready"):
+                if not entry.claimed and not entry.in_use:
+                    self._cleanup_entry(entry, remove_from_dict=True, release=False)
+                continue
+            if entry.media_dir:
+                keep_dirs.add(Path(entry.media_dir))
+        if not PRELOAD_DIR.is_dir():
+            return
+
+        def _is_kept(path: Path) -> bool:
+            return any(k == path or path in k.parents for k in keep_dirs)
+
+        for child in list(PRELOAD_DIR.iterdir()):
+            try:
+                if child.is_dir() and not _is_kept(child):
+                    shutil.rmtree(child, ignore_errors=True)
+                elif child.is_dir():
+                    for sub in list(child.iterdir()):
+                        if not _is_kept(sub):
+                            if sub.is_dir():
+                                shutil.rmtree(sub, ignore_errors=True)
+                            else:
+                                with contextlib.suppress(OSError):
+                                    sub.unlink()
+                elif child.is_file() and not _is_kept(child):
+                    with contextlib.suppress(OSError):
+                        child.unlink()
+            except OSError:
+                continue
+
     def _total_ready_bytes(self) -> int:
         return sum(e.size for e in self.entries.values() if e.state == "ready" and not e.claimed)
 
@@ -3757,50 +3945,66 @@ class PreloadManager:
             self.entries[item.uid] = entry
             have[sid] = have.get(sid, 0) + 1
             needed[sid] -= 1
+        # Hängengebliebene Preparing-Einträge ohne lebenden Task (z. B. nach Abbruch)
+        # wieder als wartend markieren, damit sie den Download-Slot nicht blockieren.
+        for entry in list(self.entries.values()):
+            if (entry.state == "preparing" and not entry.processing and not entry.claimed
+                    and (entry.task is None or entry.task.done())):
+                entry.state = "waiting"
+                entry.detail = "Wartet …"
+                entry.task = None
         # Downloads one-by-one in Playlist-/Rotationsreihenfolge: global läuft höchstens
         # ein aktiver Download gleichzeitig. Sobald dieser fertig geladen ist und nur
         # noch bearbeitet wird (processing), startet bereits der nächste Download –
         # Bearbeitung und nächster Download überlappen sich also.
         active_dl = any(
             e.state == "preparing" and not e.processing and not e.claimed
+            and e.task is not None and not e.task.done()
             for e in self.entries.values()
         )
         if not active_dl:
-            started = False
+            candidates: list[PreloadEntry] = []
+            # 1) Von einem Worker reservierte Videos (nächste Wiedergabe) zuerst starten.
+            #    take_reserved() entfernt sie aus der Warteschlange und setzt in_use;
+            #    ohne diesen Schritt werden sie nie geladen und acquire() wartet ewig.
+            candidates.extend(
+                e for e in list(self.entries.values())
+                if e.in_use and not e.claimed and e.state == "waiting"
+            )
+            # 2) Danach die Warteschlange in Playlist-/Rotationsreihenfolge.
             for site in plan:
-                sid = site["id"]
-                q = self.queues.get(sid)
+                q = self.queues.get(site["id"])
                 if not q:
                     continue
-                for entry in q:
-                    if entry.claimed or entry.in_use or entry.state != "waiting":
-                        continue
-                    site_obj = self.store.get_site(sid) or {
-                        "id": sid, "slug": sid, "name": sid, "adapter": "", "base_url": "", "config": {},
-                    }
-                    entry.state = "preparing"
-                    entry.detail = "Starte …"
-                    entry.task = asyncio.create_task(
-                        self._prepare_entry(entry, {**site_obj}), name=f"preload-{sid}-{entry.item.id}",
+                candidates.extend(
+                    e for e in q if not e.claimed and not e.in_use and e.state == "waiting"
+                )
+            # 3) Fallback: übrige wartende Einträge (z. B. deferred).
+            candidates.extend(
+                e for e in list(self.entries.values())
+                if not e.claimed and not e.in_use and e.state == "waiting"
+            )
+            seen_ids: set[int] = set()
+            for entry in candidates:
+                if id(entry) in seen_ids:
+                    continue
+                seen_ids.add(id(entry))
+                sid = entry.site_id
+                site_obj = self.store.get_site(sid) or {
+                    "id": sid, "slug": sid, "name": sid, "adapter": "", "base_url": "", "config": {},
+                }
+                entry.state = "preparing"
+                entry.detail = "Starte …"
+                entry.pct = None
+                entry.task = asyncio.create_task(
+                    self._prepare_entry(entry, {**site_obj}), name=f"preload-{sid}-{entry.item.id}",
+                )
+                if entry.in_use:
+                    log.info(
+                        "[preload:%s] Reserviertes Folgevideo wird geladen: %s",
+                        site_obj.get("slug", sid), entry.item.title[:70],
                     )
-                    started = True
-                    break
-                if started:
-                    break
-            if not started:
-                for entry in self.entries.values():
-                    if entry.claimed or entry.in_use or entry.state != "waiting":
-                        continue
-                    sid = entry.site_id
-                    site_obj = self.store.get_site(sid) or {
-                        "id": sid, "slug": sid, "name": sid, "adapter": "", "base_url": "", "config": {},
-                    }
-                    entry.state = "preparing"
-                    entry.detail = "Starte …"
-                    entry.task = asyncio.create_task(
-                        self._prepare_entry(entry, {**site_obj}), name=f"preload-{sid}-{entry.item.id}",
-                    )
-                    break
+                break
         # Genau das nächste kommende Video (nur wenn kein fertiges Folgevideo in der
         # Mix-Warteschlange liegt) lädt ohne Limit; alle weiteren Vorladungen gedrosselt.
         self._assign_priority(plan)
@@ -3919,7 +4123,7 @@ class PreloadManager:
                     f"zu lang ({int(round(actual_dur))} s > Maximaldauer {int(round(max_seconds))} s)"
                 )
             if not entry.stop_event.is_set() and not thumb_exists(item.uid):
-                await generate_thumbnail(media_path, item.uid)
+                await generate_thumbnail(media_path, item.uid, actual_dur)
             # Vorbereitung schon beim Vorladen: Lautheit messen + Ton normalisieren und
             # als MPEG-TS ablegen. Beim Abspielen ist dann nur noch ein schneller
             # Copy-Remux auf die aktuelle Zeitachse nötig (kein Warten auf AAC-Encode).
@@ -4327,6 +4531,14 @@ class WorkerManager:
         self._wake.set()
         self.preloader.kick()
 
+    def _clear_idle_cache(self) -> None:
+        """Laufzeit-Cache (Streams + Startbild) entfernen, wenn kein Worker mehr läuft."""
+        if any(w.is_running() for w in self.workers.values()):
+            return
+        shutil.rmtree(CACHE_DIR / "streams", ignore_errors=True)
+        shutil.rmtree(CACHE_DIR / "slate", ignore_errors=True)
+        self._slate = None
+
     def _rotation_sites_cycle(self, order: list[str]) -> list[str]:
         """Seitenfolge für die Rotation.
 
@@ -4647,6 +4859,7 @@ class WorkerManager:
                 return
         async with self._lock:
             now = time.monotonic()
+            mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
             # beendete Worker entfernen
             for name, worker in list(self.workers.items()):
                 if worker.task is not None and worker.task.done():
@@ -4654,9 +4867,9 @@ class WorkerManager:
                     if name == MIX_STREAM:
                         self.reset_random_start()
                         self._mix_idle_since = None
+                        self.preloader.cleanup_played()
                         self.preloader.kick()
             mix_enabled = bool(self.store.settings.get("mix_enabled", True))
-            mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
             worker = self.workers.get(MIX_STREAM)
             if not mix_enabled:
                 await self._stop_locked(worker)
@@ -4664,6 +4877,7 @@ class WorkerManager:
                 # On-Demand: Mix-Worker wird nur bei Zugriff über ensure_on_demand() gestartet.
                 if worker is not None and not worker.is_running():
                     self.workers.pop(MIX_STREAM, None)
+                    self.preloader.cleanup_played()
                     self.preloader.kick()
             else:
                 if self._mix_user_stopped:
@@ -4683,6 +4897,7 @@ class WorkerManager:
                 if site is None or name != site_path(site):
                     await self._stop_locked(worker)
                     self._next_start.pop(name, None)
+            self._clear_idle_cache()
 
     def _start_locked(
         self, name: str, kind: str, site_id: str | None, on_demand: bool = False,
@@ -4788,6 +5003,7 @@ class WorkerManager:
             if worker is not None and worker.is_running():
                 return worker
             worker = self._start_locked(path, "site", site["id"], on_demand=True)
+            self.preloader.kick()
             return worker
 
     async def wait_path_live(self, path: str, timeout: float = 22.0) -> bool:
@@ -4836,9 +5052,14 @@ class WorkerManager:
             # Nach dem Stopp Pfad frisch konfigurieren: hebt MediaMTX' runOnDemand-Schließzustand
             # auf, sodass ein neuer RTSP-Zugriff den Helfer sofort wieder startet.
             await self._reset_ondemand_path(path)
+            # Streamende im On-Demand-Betrieb: nur schon Gespieltes/Verwaistes
+            # entfernen; die vorgeladenen ungespielten Videos bleiben erhalten.
+            if stopped:
+                self.preloader.cleanup_played()
+                self.preloader.kick()
+                self._clear_idle_cache()
         if stopped and path == MIX_STREAM:
             self._next_start.pop(MIX_STREAM, None)
-            self.preloader.kick()
         return stopped
 
     async def restart_stream(self, name: str) -> bool:
@@ -5023,6 +5244,8 @@ class WorkerManager:
             if self.store.settings.get("mix_on_demand", True):
                 await self._reset_ondemand_path(MIX_STREAM)
             self._next_start.pop(MIX_STREAM, None)
+            self.preloader.cleanup_played()
+            self._clear_idle_cache()
             self.preloader.kick()
         return {"ok": True, "stopped": True}
 

@@ -30,7 +30,15 @@ from .config import (
     ConfigStore,
     site_path,
 )
-from .playout import MIX_STREAM, MediaMTX, WorkerError, WorkerManager, thumb_exists, thumb_path
+from .playout import (
+    MIX_STREAM,
+    MediaMTX,
+    WorkerError,
+    WorkerManager,
+    cleanup_startup_cache,
+    thumb_exists,
+    thumb_path,
+)
 from .scheduler import PlaylistManager
 from .util import clamp_int, setup_logging, slugify
 
@@ -74,7 +82,7 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.18"
+APP_VERSION = "1.45.20"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -425,9 +433,7 @@ async def lifespan(app: FastAPI):
     log.info("tube2rtsp %s startet (config=%s, rtsp=%s) …", APP_VERSION, CONFIG_DIR, RTSP_PORT_ENV)
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    shutil.rmtree(CACHE_DIR / "streams", ignore_errors=True)
-    with contextlib.suppress(Exception):
-        (CACHE_DIR / "slate" / "slate.ts").unlink()
+    cleanup_startup_cache()
     store = ConfigStore()
     store.settings["rtsp_port"] = RTSP_PORT_ENV
     scheduler = PlaylistManager(store)

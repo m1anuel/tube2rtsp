@@ -1082,7 +1082,7 @@
         const showThumb = !cur.system && cur.has_thumb && cur.uid;
         thumbWrap.classList.toggle('hidden', !showThumb);
         if (showThumb) {
-          const src = '/api/thumb?uid=' + encodeURIComponent(cur.uid);
+          const src = '/api/thumb?uid=' + encodeURIComponent(cur.uid) + '&v=2';
           if (thumbImg.dataset.src !== src) {
             thumbImg.dataset.src = src;
             thumbImg.style.display = '';
@@ -1261,7 +1261,7 @@
         ? ` class="pl-item is-selectable${idx === 0 ? ' is-next' : ''}" data-play-uid="${esc(p.uid)}" role="button" tabindex="0" title="${esc(t('pl_play_title'))}" aria-label="${esc(t('pl_play_title') + ': ' + (p.title || ''))}"`
         : ` class="pl-item${idx === 0 ? ' is-next' : ''}"`;
       const thumb = (p.has_thumb && p.uid)
-        ? `<img class="pl-thumb" src="/api/thumb?uid=${encodeURIComponent(p.uid)}" alt="" loading="lazy" onerror="this.remove()">`
+        ? `<img class="pl-thumb" src="/api/thumb?uid=${encodeURIComponent(p.uid)}&v=2" alt="" loading="lazy" onerror="this.remove()">`
         : '';
       const skipBtn = p.uid
         ? `<button type="button" class="pl-skip" data-skip-uid="${esc(p.uid)}" title="${esc(t('pl_skip_title'))}" aria-label="${esc(t('pl_skip_title'))}">${ICON_X}</button>`
