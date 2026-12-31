@@ -148,16 +148,23 @@ class PlaylistManager:
         return s if len(s) >= TITLE_HISTORY_MIN_LEN else ""
 
     def _title_limit(self) -> int:
+        # Gleiche Einstellung wie für die ID-Historie: "Verlauf: Gespieltes überspringen".
         try:
-            hs = int(self.store.settings.get("history_size", 150) or 0)
+            return max(0, int(self.store.settings.get("history_size", 150) or 0))
         except Exception:
-            hs = 150
-        return max(500, min(5000, max(1, hs) * 10))
+            return 150
 
     def _trim_title_history(self) -> None:
         limit = self._title_limit()
         while len(self.title_history) > limit:
             self.title_history.popitem(last=False)
+
+    def trim_histories(self) -> None:
+        """Nach Änderung der Verlaufs-Einstellung beide Listen sofort kürzen."""
+        for rt in self.runtimes.values():
+            self._trim_history(rt)
+        self._trim_title_history()
+        self._save_history()
 
     def _title_seen(self, item: VideoItem) -> bool:
         key = self._title_key(item.title)
@@ -403,6 +410,7 @@ class PlaylistManager:
 
         async with self._lock(site_id):
             self._trim_history(rt)
+            self._trim_title_history()
             now = time.time()
             try:
                 refresh_minutes = float(settings.get("refresh_interval_minutes", 10) or 10)
