@@ -135,8 +135,8 @@ Topics (with the default prefix):
 - `<prefix>/mix/event`: non-retained JSON events (`current_changed`, `next_changed`,
   `next_video_requested`, `next_video_failed`).
 - `<prefix>/mix/next/set`: command topic; publish `next` (or `1`/`true`) to switch the mix channel to
-  the next video. Two sensors (current/next video), two image entities (preview images) and a next
-  button are announced to Home Assistant via MQTT discovery.
+  the next video. Home Assistant discovery announces two combined image entities (preview image via
+  `image_topic` plus title/duration/site attributes via `json_attributes_topic`) and one next button.
 
 Example (placeholders only; use your own values in your deployment settings):
 

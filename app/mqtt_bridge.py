@@ -264,12 +264,14 @@ class MqttBridge:
             "payload_not_available": "offline",
             "device": device,
         }
+        # Kombinierte Entitäten: Vorschaubild (image_topic) + alle Video-Attribute
+        # (Titel, Dauer, Site …) über json_attributes_topic in EINER Entity.
         current_cfg = {
             **common,
             "name": "Aktuelles Video",
             "unique_id": "tube2rtsp_mix_current",
-            "state_topic": f"{self._mix}/current",
-            "value_template": "{{ value_json.title | default('') }}",
+            "image_topic": f"{self._mix}/current/thumbnail",
+            "content_type": "image/jpeg",
             "json_attributes_topic": f"{self._mix}/current",
             "icon": "mdi:play-circle",
         }
@@ -277,8 +279,8 @@ class MqttBridge:
             **common,
             "name": "Nächstes Video",
             "unique_id": "tube2rtsp_mix_next",
-            "state_topic": f"{self._mix}/next",
-            "value_template": "{{ value_json.title | default('') }}",
+            "image_topic": f"{self._mix}/next/thumbnail",
+            "content_type": "image/jpeg",
             "json_attributes_topic": f"{self._mix}/next",
             "icon": "mdi:skip-next-circle",
         }
@@ -290,28 +292,19 @@ class MqttBridge:
             "payload_press": "next",
             "icon": "mdi:skip-next",
         }
-        current_image_cfg = {
-            **common,
-            "name": "Vorschaubild aktuelles Video",
-            "unique_id": "tube2rtsp_mix_current_thumbnail",
-            "image_topic": f"{self._mix}/current/thumbnail",
-            "content_type": "image/jpeg",
-            "icon": "mdi:image",
-        }
-        next_image_cfg = {
-            **common,
-            "name": "Vorschaubild nächstes Video",
-            "unique_id": "tube2rtsp_mix_next_thumbnail",
-            "image_topic": f"{self._mix}/next/thumbnail",
-            "content_type": "image/jpeg",
-            "icon": "mdi:image",
-        }
+        # Frühere getrennte Sensor-/Bild-Entitäten aus Home Assistant entfernen.
+        for old_topic in (
+            f"{self.discovery_prefix}/sensor/tube2rtsp_mix_current/config",
+            f"{self.discovery_prefix}/sensor/tube2rtsp_mix_next/config",
+            f"{self.discovery_prefix}/image/tube2rtsp_mix_current_thumbnail/config",
+            f"{self.discovery_prefix}/image/tube2rtsp_mix_next_thumbnail/config",
+        ):
+            with contextlib.suppress(Exception):
+                client.publish(old_topic, b"", qos=1, retain=True)
         for component, object_id, cfg in (
-            ("sensor", "tube2rtsp_mix_current", current_cfg),
-            ("sensor", "tube2rtsp_mix_next", next_cfg),
+            ("image", "tube2rtsp_mix_current", current_cfg),
+            ("image", "tube2rtsp_mix_next", next_cfg),
             ("button", "tube2rtsp_mix_next_button", button_cfg),
-            ("image", "tube2rtsp_mix_current_thumbnail", current_image_cfg),
-            ("image", "tube2rtsp_mix_next_thumbnail", next_image_cfg),
         ):
             topic = f"{self.discovery_prefix}/{component}/{object_id}/config"
             with contextlib.suppress(Exception):
