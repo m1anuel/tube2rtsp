@@ -78,8 +78,6 @@
       set_ondemand_label: 'On-Demand-Nachlauf',
       set_ondemand_help: 'Minuten ohne Zuschauer, bevor On-Demand-Streams stoppen (Mix bei On-Demand + Seitenkanäle).',
       chk_mix_ondemand: 'Mix-Kanal On-Demand (startet bei Zugriff, stoppt ohne Zuschauer)',
-      chk_preload: 'Vorladen aktiv',
-      chk_preload_help: 'Baut den Vorrat kommender Videos im Hintergrund auf.',
       chk_reencode: 'Codec-Fallback auf H.264',
       chk_reencode_help: 'Wandelt unbekannte Video-Codecs notfalls zu H.264 um.',
       settings_group_playlist: 'Playlist & Auswahl',
@@ -364,8 +362,6 @@
       set_ondemand_label: 'On-demand grace period',
       set_ondemand_help: 'Minutes without viewers before on-demand streams stop (mix when on-demand + site channels).',
       chk_mix_ondemand: 'Mix channel on-demand (starts on access, stops without viewers)',
-      chk_preload: 'Preload enabled',
-      chk_preload_help: 'Builds the pool of upcoming videos in the background.',
       chk_reencode: 'Codec fallback to H.264',
       chk_reencode_help: 'Converts unknown video codecs to H.264 if needed.',
       settings_group_playlist: 'Playlist & selection',
@@ -1627,7 +1623,6 @@
     $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
     $('#set-ondemand-min').value = settings.ondemand_minutes ?? 5;
-    $('#set-preload-enabled').checked = settings.preload_enabled !== false;
     $('#set-reencode').checked = settings.reencode_fallback !== false;
     updatePreloadCountState();
     $('#set-port').textContent = settings.rtsp_port ?? 8554;
@@ -1652,7 +1647,6 @@
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
       ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-ondemand-min').value, 10) || 5) / 5) * 5)),
-      preload_enabled: $('#set-preload-enabled').checked,
       reencode_fallback: $('#set-reencode').checked,
     };
     try {

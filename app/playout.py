@@ -3817,10 +3817,9 @@ class PreloadManager:
 
     def _limit(self) -> int:
         s = self.store.settings
-        if not s.get("preload_enabled", True):
-            return 0
         # Auch im On-Demand-Leerlauf wird beim App-Start vorgeladen, damit der Mix
         # beim ersten Zugriff sofort mit einem fertigen Video starten kann.
+        # Vorladen ist aus, sobald preload_count = 0 ist.
         try:
             return max(0, min(20, int(s.get("preload_count", 2) or 0)))
         except Exception:

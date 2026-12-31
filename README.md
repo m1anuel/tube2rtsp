@@ -105,7 +105,6 @@ sort order, and description.
 | Mix channel enabled | Make the mix channel available |
 | Mix channel on-demand | Start the mix only on RTSP/HLS access and stop it after the grace period without viewers |
 | On-demand grace period (mix + site channels) | How long on-demand streams (mix and per-site channels) keep running without viewers before stopping, in minutes with 5-minute steps (default 5, range 5–1440) |
-| Preload enabled | Preload and pre-test upcoming videos |
 | Codec fallback to H.264 | Convert unsupported video codecs |
 | RTSP port | Display only; set through the deployment environment |
 
