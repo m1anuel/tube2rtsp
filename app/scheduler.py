@@ -338,6 +338,14 @@ class PlaylistManager:
             rt.history.pop(vid, None)
             self._save_history()
 
+    def requeue_unplayed(self, item: VideoItem) -> None:
+        """Vorausgewähltes, nie gespieltes Video wieder an den Anfang der Liste legen."""
+        self.unpick(item.uid)
+        rt = self.runtime(item.site_id)
+        if item.id not in rt.upcoming_ids and item.id not in rt.history:
+            rt.upcoming.appendleft(item)
+            rt.upcoming_ids.add(item.id)
+
     def release_many(self, uids: set[str] | list[str]) -> None:
         for uid in list(uids):
             self.in_use.discard(uid)

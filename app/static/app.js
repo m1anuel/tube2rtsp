@@ -65,6 +65,8 @@
       set_videos_before_switch_help: 'So viele Videos laufen pro Seite, bevor der Mix zur nächsten Seite wechselt.',
       set_audio_sync_label: 'Tonversatz',
       set_audio_sync_help: 'Positiv = Ton später, negativ = Ton früher. 0 = synchron.',
+      set_loudness_label: 'Lautstärke',
+      set_loudness_help: '0 = YouTube-Lautstärke, positiv = lauter, negativ = leiser.',
       set_preload_label: 'Videos vorladen',
       set_preload_help: 'So viele kommende Videos werden im Hintergrund geholt und vorbereitet. 0 = aus.',
       set_download_limit_label: 'Download-Geschwindigkeit max.',
@@ -349,6 +351,8 @@
       set_videos_before_switch_help: 'How many videos play per site before the mix switches to the next site.',
       set_audio_sync_label: 'Audio offset',
       set_audio_sync_help: 'Positive = audio later, negative = earlier. 0 = in sync.',
+      set_loudness_label: 'Volume',
+      set_loudness_help: '0 = YouTube loudness, positive = louder, negative = quieter.',
       set_preload_label: 'Videos to preload',
       set_preload_help: 'How many upcoming videos are fetched and prepared in the background. 0 = off.',
       set_download_limit_label: 'Max download speed',
@@ -1620,6 +1624,7 @@
     $('#set-max-duration').value = settings.max_video_minutes ?? 0;
     $('#set-videos-before-switch').value = settings.videos_before_site_switch ?? 3;
     $('#set-audio-sync').value = settings.audio_sync_seconds ?? 0;
+    $('#set-loudness-offset').value = settings.loudness_offset_db ?? 0;
     $('#set-preload-count').value = settings.preload_count ?? 2;
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
     $('#set-ondemand-min').value = settings.ondemand_minutes ?? 5;
@@ -1638,6 +1643,7 @@
       max_video_minutes: Math.max(0, Math.min(600, parseInt($('#set-max-duration').value, 10) || 0)),
       videos_before_site_switch: Math.max(1, Math.min(999, parseInt($('#set-videos-before-switch').value, 10) || 3)),
       audio_sync_seconds: Math.max(-10, Math.min(10, Math.round((parseFloat($('#set-audio-sync').value) || 0) * 10) / 10)),
+      loudness_offset_db: Math.max(-20, Math.min(20, Math.round((parseFloat($('#set-loudness-offset').value) || 0) * 2) / 2)),
       preload_count: Math.max(0, Math.min(20, parseInt($('#set-preload-count').value, 10) || 0)),
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
       ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-ondemand-min').value, 10) || 5) / 5) * 5)),

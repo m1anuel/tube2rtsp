@@ -27,6 +27,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "min_video_minutes": 0,       # Mindestdauer der verwendeten Videos in Minuten (0 = aus)
     "max_video_minutes": 0,       # Maximaldauer der verwendeten Videos in Minuten (0 = aus)
     "audio_sync_seconds": 0.0,    # Tonversatz in Sekunden (-10.0 bis +10.0; + = Ton später)
+    "loudness_offset_db": 0.0,    # Lautstärke relativ zu YouTube (-20 bis +20 dB; 0 = YouTube-Niveau)
     "reencode_fallback": True,    # unbekannte Codecs notfalls zu H.264 wandeln
     "mix_enabled": True,          # Mix-Kanal aktiv
     "mix_on_demand": True,        # Mix-Kanal nur bei Zugriff starten, ohne Zuschauer stoppen
@@ -81,6 +82,11 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     except Exception:
         audio_sync = 0.0
     out["audio_sync_seconds"] = round(max(-10.0, min(10.0, audio_sync)), 1)
+    try:
+        loud_raw = float(raw.get("loudness_offset_db", 0.0) or 0.0)
+    except Exception:
+        loud_raw = 0.0
+    out["loudness_offset_db"] = round(max(-20.0, min(20.0, loud_raw)) * 2.0) / 2.0
     out["videos_before_site_switch"] = clamp_int(raw.get("videos_before_site_switch", 3), 1, 999, 3)
     if "reencode_fallback" in raw:
         out["reencode_fallback"] = bool(raw["reencode_fallback"])

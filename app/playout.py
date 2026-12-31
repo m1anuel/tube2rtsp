@@ -540,8 +540,10 @@ async def measure_loudness(path: str | Path) -> tuple[float | None, float | None
     return integrated, peak
 
 
-async def loudness_gain_db(name: str, media_path: Path, label: str = "") -> float:
-    """Gain berechnen, um die Lautheit auf LOUDNESS_TARGET_LUFS zu bringen."""
+async def loudness_gain_db(
+    name: str, media_path: Path, label: str = "", offset_db: float = 0.0,
+) -> float:
+    """Gain berechnen, um die Lautheit auf LOUDNESS_TARGET_LUFS + Offset zu bringen."""
     integrated, peak = await measure_loudness(media_path)
     suffix = f" ({label})" if label else ""
     if integrated is None:
@@ -550,8 +552,10 @@ async def loudness_gain_db(name: str, media_path: Path, label: str = "") -> floa
     if integrated <= -69.0 and (peak is None or peak <= -60.0):
         # Praktisch stumm – nicht noch Rauschen hochziehen.
         return 0.0
-    gain = LOUDNESS_TARGET_LUFS - integrated
-    gain = max(LOUDNESS_MAX_CUT_DB, min(LOUDNESS_MAX_BOOST_DB, gain))
+    offset = max(-20.0, min(20.0, float(offset_db or 0.0)))
+    gain = (LOUDNESS_TARGET_LUFS + offset) - integrated
+    max_boost = LOUDNESS_MAX_BOOST_DB + max(0.0, offset)
+    gain = max(LOUDNESS_MAX_CUT_DB, min(max_boost, gain))
     gain = round(gain, 2)
     log.info(
         "[%s] Lautheit%s: %.1f LUFS, Peak %s → Gain %+.1f dB",
@@ -560,6 +564,15 @@ async def loudness_gain_db(name: str, media_path: Path, label: str = "") -> floa
         gain,
     )
     return gain
+
+
+def get_loudness_offset_db(settings: dict[str, Any]) -> float:
+    """Lautstärke-Offset in dB relativ zu YouTube-Niveau (0 = YouTube, + lauter, - leiser)."""
+    try:
+        v = float(settings.get("loudness_offset_db", 0.0) or 0.0)
+    except Exception:
+        return 0.0
+    return round(max(-20.0, min(20.0, v)) * 2.0) / 2.0
 
 
 def get_audio_sync_seconds(settings: dict[str, Any]) -> float:
@@ -3518,7 +3531,9 @@ class StreamWorker:
         return await measure_loudness(path)
 
     async def _loudness_gain_db(self, media_path: Path, label: str = "") -> float:
-        return await loudness_gain_db(self.name, media_path, label)
+        return await loudness_gain_db(
+            self.name, media_path, label, get_loudness_offset_db(self.store.settings),
+        )
 
     async def _remux_segment(self, item: VideoItem, media_path: Path, resolved: ResolvedStream) -> Segment:
         probe = await self._ffprobe_json(media_path)
@@ -4281,6 +4296,7 @@ class PreloadManager:
                     entry.pct = None
                     loudness_gain = await loudness_gain_db(
                         f"preload:{slug}", media_path, item.title[:50],
+                        get_loudness_offset_db(self.store.settings),
                     )
                     if entry.stop_event.is_set():
                         raise PublisherStopped("gestoppt")
@@ -4431,6 +4447,16 @@ class PreloadManager:
         self.deferred.pop(site_id, None)
         self._exhausted_sites.discard(site_id)
         self._wake(site_id)
+
+    def reset_for_audio_change(self) -> None:
+        """Vorrat nach Lautstärke-Änderung neu aufbauen; ungespielte bleiben verfügbar."""
+        for entry in list(self.entries.values()):
+            if entry.claimed or entry.in_use:
+                continue
+            with contextlib.suppress(Exception):
+                self.scheduler.requeue_unplayed(entry.item)
+            self._abort_entry(entry, release=False)
+        self.kick()
 
     def reset_all(self) -> None:
         for site in self.store.sites:
