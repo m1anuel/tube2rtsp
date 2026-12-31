@@ -621,10 +621,11 @@ hls: yes
 hlsAddress: 127.0.0.1:8888
 hlsAllowOrigin: '*'
 # Klassisches MPEG-TS-HLS (keine Low-Latency-Parts, kein separates Audio-FMP4):
-# maximal kompatibel mit iOS Safari über HTTP/1.1-Proxy
+# maximal kompatibel mit iOS Safari über HTTP/1.1-Proxy. Kleine 1-s-Segmente und
+# nur 3 Segmente im Fenster halten die Live-Latenz am TV/Player gering (~3 s statt 10 s).
 hlsVariant: mpegts
-hlsSegmentCount: 5
-hlsSegmentDuration: 2s
+hlsSegmentCount: 3
+hlsSegmentDuration: 1s
 hlsSegmentMaxSize: 50MB
 webrtc: no
 srt: no
