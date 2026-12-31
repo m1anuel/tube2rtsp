@@ -75,8 +75,11 @@ sort order, and description.
 ## Playback behavior
 
 - Sites rotate in order after the configured video count; failing or empty sites are skipped.
-- Lists refresh on a configurable interval; recently played videos per site are skipped; failed
+- Lists refresh on a configurable interval; recently played videos per site are skipped and a
+  persistent normalized title list also skips the same video across sites / changed IDs; failed
   sources are retried with exponential backoff.
+- Played videos are removed from the runtime cache and their preview image is deleted; the cache
+  keeps only upcoming unplayed videos.
 - Preloading keeps a configurable total number of upcoming videos along the mix rotation,
   including the following site's videos in time before a site switch. Large files are fetched in
   parallel parts when the source supports it. Unplayable entries are skipped before they reach

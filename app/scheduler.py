@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import html as html_mod
 import logging
 import re
 import time
@@ -19,6 +20,7 @@ log = logging.getLogger("tube2rtsp.scheduler")
 
 MAX_PAGES_PER_PICK = 8          # so viele Listenseiten pro Auswahl maximal scannen
 MAX_PAGE_NUMBER = 2000          # Schutz vor Endlosschleifen bei riesigen Listen
+TITLE_HISTORY_MIN_LEN = 10      # kürzere/generische Titel nicht zum Deduplizieren nutzen
 
 
 def parse_duration_seconds(raw: Any) -> float | None:
@@ -84,6 +86,10 @@ class PlaylistManager:
         self.in_use: set[str] = set()
         self._locks: dict[str, asyncio.Lock] = {}
         self._history_loaded = False
+        # Zusätzlicher, seitenübergreifender Titel-Verlauf gegen Wiederholungen
+        # (gleiche Videos mit anderer ID/URL oder über Aggregator-Seiten hinweg).
+        self.title_history: "OrderedDict[str, float]" = OrderedDict()
+        self._taken_titles: dict[str, str] = {}
 
     # ------------------------------------------------------------------ Setup / Historie
     def ensure_loaded(self) -> None:
@@ -103,14 +109,26 @@ class PlaylistManager:
                             continue
                         rt.history[vid] = ts
                     self._trim_history(rt)
+            titles = raw.get("_played_titles")
+            if isinstance(titles, list):
+                for pair in titles:
+                    try:
+                        key, ts = str(pair[0]), float(pair[1])
+                    except Exception:
+                        continue
+                    if key:
+                        self.title_history[key] = ts
+                self._trim_title_history()
         self._save_history()
 
     def _save_history(self) -> None:
-        data: dict[str, list[list[Any]]] = {}
+        data: dict[str, Any] = {}
         for site in self.store.sites:
             rt = self.runtime(site["id"])
             if rt.history:
                 data[site["id"]] = [[vid, ts] for vid, ts in rt.history.items()]
+        if self.title_history:
+            data["_played_titles"] = [[key, ts] for key, ts in self.title_history.items()]
         try:
             atomic_write_json(self.history_file, data)
         except Exception as exc:  # pragma: no cover
@@ -120,6 +138,37 @@ class PlaylistManager:
         limit = int(self.store.settings.get("history_size", 150))
         while len(rt.history) > limit:
             rt.history.popitem(last=False)
+
+    @staticmethod
+    def _title_key(title: Any) -> str:
+        """Normalisierter Titelschlüssel; kurze/generische Titel werden ignoriert."""
+        s = html_mod.unescape(str(title or "")).lower()
+        s = re.sub(r"[^\w]+", " ", s, flags=re.UNICODE)
+        s = re.sub(r"\s+", " ", s).strip()
+        return s if len(s) >= TITLE_HISTORY_MIN_LEN else ""
+
+    def _title_limit(self) -> int:
+        try:
+            hs = int(self.store.settings.get("history_size", 150) or 0)
+        except Exception:
+            hs = 150
+        return max(500, min(5000, max(1, hs) * 10))
+
+    def _trim_title_history(self) -> None:
+        limit = self._title_limit()
+        while len(self.title_history) > limit:
+            self.title_history.popitem(last=False)
+
+    def _title_seen(self, item: VideoItem) -> bool:
+        key = self._title_key(item.title)
+        return bool(key and key in self.title_history)
+
+    def _remember_title(self, key: str, ts: float) -> None:
+        if not key:
+            return
+        self.title_history[key] = ts
+        self.title_history.move_to_end(key)
+        self._trim_title_history()
 
     def runtime(self, site_id: str) -> SiteRuntime:
         rt = self.runtimes.get(site_id)
@@ -161,6 +210,10 @@ class PlaylistManager:
     async def reset_all(self, clear_history: bool = False) -> None:
         for site in self.store.sites:
             await self.reset_site(site["id"], clear_history=clear_history)
+        if clear_history:
+            self.title_history.clear()
+            self._taken_titles.clear()
+            self._save_history()
 
     async def refresh_all_lists(self) -> int:
         """Alle aktivierten Listen neu laden (Seite 1) und die Auswahl wieder oben beginnen lassen."""
@@ -263,6 +316,9 @@ class PlaylistManager:
     def unpick(self, uid: str) -> None:
         """Nie gespieltes, nur vorausgewähltes Video wieder freigeben (nicht im Verlauf behalten)."""
         self.in_use.discard(uid)
+        key = self._taken_titles.pop(uid, None)
+        if key and key not in self._taken_titles.values():
+            self.title_history.pop(key, None)
         site_id, sep, vid = uid.partition(":")
         if not sep or not vid:
             return
@@ -281,6 +337,9 @@ class PlaylistManager:
         rt.history[item.id] = now
         rt.history.move_to_end(item.id)
         self._trim_history(rt)
+        key = self._title_key(item.title) or self._taken_titles.pop(item.uid, "")
+        self._taken_titles.pop(item.uid, None)
+        self._remember_title(key, now)
         rt.failed.pop(item.id, None)
         rt.picks += 1
         self.in_use.discard(item.uid)
@@ -298,6 +357,8 @@ class PlaylistManager:
         rt.history[vid] = now
         rt.history.move_to_end(vid)
         self._trim_history(rt)
+        key = self._taken_titles.pop(uid, "")
+        self._remember_title(key, now)
         rt.failed.pop(vid, None)
         rt.picks += 1
         self.in_use.discard(uid)
@@ -369,7 +430,7 @@ class PlaylistManager:
                 while rt.upcoming:
                     it = rt.upcoming.popleft()
                     rt.upcoming_ids.discard(it.id)
-                    if it.id in rt.history:
+                    if it.id in rt.history or self._title_seen(it):
                         fallback.append(it)
                         continue
                     if self._is_failed(rt, it.id):
@@ -435,10 +496,16 @@ class PlaylistManager:
             # 3) Nichts Neues gefunden → wiederholen (älteste/bereits gespielte Kandidaten freigeben)
             replay_pool = fallback if fallback else (rt.pool if cap else [])
             # Ältestes zuerst, damit die Wiederholung fair durchrotiert statt am ersten hängen zu bleiben.
-            ordered = sorted(
-                replay_pool,
-                key=lambda it: (rt.history.get(it.id) is not None, rt.history.get(it.id, 0.0)),
-            )
+            def _replay_key(it: VideoItem) -> tuple[bool, float]:
+                key = self._title_key(it.title)
+                times: list[float] = []
+                if it.id in rt.history:
+                    times.append(rt.history[it.id])
+                if key and key in self.title_history:
+                    times.append(self.title_history[key])
+                return (bool(times), min(times) if times else 0.0)
+
+            ordered = sorted(replay_pool, key=_replay_key)
             for it in ordered:
                 if self._is_failed(rt, it.id):
                     continue
@@ -447,15 +514,23 @@ class PlaylistManager:
                 if it.uid in self.in_use:
                     continue
                 rt.history.pop(it.id, None)
+                key = self._title_key(it.title)
+                if key:
+                    self.title_history.pop(key, None)
                 log.debug("%s: Wiederholung erlaubt für %s", site["name"], it.title[:60])
                 return self._take(rt, it)
             return None
 
     def _take(self, rt: SiteRuntime, item: VideoItem) -> VideoItem:
         self.in_use.add(item.uid)
-        rt.history[item.id] = time.time()
+        now = time.time()
+        rt.history[item.id] = now
         rt.history.move_to_end(item.id)
         self._trim_history(rt)
+        key = self._title_key(item.title)
+        if key:
+            self._taken_titles[item.uid] = key
+            self._remember_title(key, now)
         rt.failed.pop(item.id, None)
         rt.picks += 1
         self._save_history()

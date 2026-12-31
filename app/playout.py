@@ -1306,6 +1306,16 @@ class StreamWorker:
         seg = self._writing_seg
         return bool(seg is not None and not seg.info.get("system"))
 
+    def _purge_played_media(self, uid: str) -> None:
+        """Vorschaubild und Vorrats-Cache eines gespielten Videos entfernen."""
+        if not uid:
+            return
+        delete_thumb(uid)
+        preloader = getattr(self.manager, "preloader", None)
+        if preloader is not None:
+            with contextlib.suppress(Exception):
+                preloader.purge_uid(uid)
+
     def _clear_repeat_state(self) -> None:
         """Wiederholungsmodus beenden/aufräumen (Vorlage und Wiederholungssegmente entfernen)."""
         self.repeat_enabled = False
@@ -1317,7 +1327,7 @@ class StreamWorker:
         if tmpl is not None:
             uid = str(tmpl.info.get("uid") or tmpl.uid or "")
             if uid and not tmpl.info.get("system"):
-                delete_thumb(uid)
+                self._purge_played_media(uid)
             with contextlib.suppress(FileNotFoundError):
                 os.remove(tmpl.ts_path)
 
@@ -1386,12 +1396,12 @@ class StreamWorker:
         if cur is not None and not cur.info.get("system"):
             uid = str(cur.uid or cur.info.get("uid") or "")
             if uid:
-                delete_thumb(uid)
+                self._purge_played_media(uid)
         tmpl = getattr(self, "_repeat_template", None)
         if tmpl is not None and tmpl is not cur:
             uid = str(tmpl.info.get("uid") or "")
             if uid:
-                delete_thumb(uid)
+                self._purge_played_media(uid)
         self._writing_seg = None
         self._video_src = None
         self._seek_req = None
@@ -1640,7 +1650,7 @@ class StreamWorker:
                     self.held.discard(seg.uid)
                     self.scheduler.release(seg.uid)
                 if seg.uid and not seg.info.get("system") and not seg.info.get("repeat_copy"):
-                    delete_thumb(seg.uid)
+                    self._purge_played_media(seg.uid)
                 self.state["current"] = None
                 self.state["position"] = None
                 self._switch_ack.set()
@@ -1653,7 +1663,7 @@ class StreamWorker:
                 self.scheduler.release(seg.uid)
             if (seg.uid and not seg.info.get("system") and not seg.info.get("repeat_copy")
                     and not self.repeat_enabled):
-                delete_thumb(seg.uid)
+                self._purge_played_media(seg.uid)
             if self.repeat_enabled and not seg.info.get("system") and not seg.info.get("repeat_copy"):
                 # Originalvideo als Vorlage für die Wiederholungen behalten.
                 self._adopt_repeat_template(seg)
@@ -3883,6 +3893,21 @@ class PreloadManager:
                 site_id = plan_order[(idx + 1) % len(plan_order)]
                 on_site = 0
         return plan
+
+    def purge_uid(self, uid: str) -> None:
+        """Alle Cache-Dateien eines gespielten Videos entfernen (Vorrat + Vorschaubild)."""
+        if not uid:
+            return
+        entry = self.entries.get(uid)
+        if entry is not None:
+            if entry.claimed or entry.in_use:
+                return
+            self._abort_entry(entry, release=False)
+        delete_thumb(uid)
+        site_id, sep, item_id = uid.partition(":")
+        if sep:
+            safe = re.sub(r"[^A-Za-z0-9_-]+", "_", item_id)[:60] or "video"
+            shutil.rmtree(PRELOAD_DIR / site_id / safe, ignore_errors=True)
 
     def cleanup_played(self) -> None:
         """Schon gespielte/verwaiste Preload-Dateien entfernen, ungespielten Vorrat behalten."""
