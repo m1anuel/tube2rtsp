@@ -41,10 +41,11 @@ ONDEMAND_CMD = os.environ.get("ONDEMAND_CMD", "python3 /app/scripts/ondemand.py"
 
 MIX_STREAM = "tube2rtsp"
 PRELOAD_DIR = CACHE_DIR / "preload"
-# Version 2: Vorschaubilder werden aus mehreren Zeitpunkten gewählt statt immer bei 1 s
-# (dort sind viele Videos noch schwarz/Intro). Eigener Ordner, damit alte dunkle Bilder
-# beim ersten Start automatisch neu erzeugt werden.
-THUMB_DIR = CACHE_DIR / "thumbs_v2"
+# Vorschaubilder werden aus mehreren Zeitpunkten gewählt statt immer bei 1 s
+# (dort sind viele Videos noch schwarz/Intro). Ordner heißt schlicht "thumbs";
+# ein früherer Ordner "thumbs_v2" wird beim Start automatisch dorthin migriert.
+THUMB_DIR = CACHE_DIR / "thumbs"
+THUMB_OLD_DIR = CACHE_DIR / "thumbs_v2"
 PRELOAD_MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
 SLATE_DURATION = 1.8
 GAP = 0.25
@@ -60,17 +61,41 @@ def thumb_exists(uid: str) -> bool:
     return bool(uid) and thumb_path(uid).is_file()
 
 
+def delete_thumb(uid: str) -> None:
+    """Vorschaubild eines gespielten/verlassenen Videos entfernen."""
+    if not uid:
+        return
+    with contextlib.suppress(OSError):
+        thumb_path(uid).unlink()
+
+
+def migrate_thumb_cache() -> None:
+    """Alten Ordner thumbs_v2 auf den neuen Namen thumbs umziehen (Bilder erhalten)."""
+    old = THUMB_OLD_DIR
+    if not old.is_dir():
+        return
+    if THUMB_DIR.exists():
+        # Im alten thumbs-Ordner lagen nur die dunklen 1-s-Bilder – die sind überholt.
+        shutil.rmtree(THUMB_DIR, ignore_errors=True)
+    try:
+        old.rename(THUMB_DIR)
+    except OSError:
+        THUMB_DIR.mkdir(parents=True, exist_ok=True)
+        for p in old.glob("*.jpg"):
+            with contextlib.suppress(OSError):
+                os.replace(p, THUMB_DIR / p.name)
+        shutil.rmtree(old, ignore_errors=True)
+
+
 THUMB_KEEP_DAYS = 30
 THUMB_MAX_FILES = 2000
 THUMB_TMP_MAX_AGE = 3600
 
 
 def cleanup_thumb_cache() -> None:
-    """Alte Vorschau-Caches bereinigen: Legacy-Ordner, Temp-Reste, zu alte/zu viele Bilder."""
-    # Vor Version 2 (1-s-Bilder) lag der Cache direkt in cache/thumbs.
-    legacy = CACHE_DIR / "thumbs"
-    if legacy.exists():
-        shutil.rmtree(legacy, ignore_errors=True)
+    """Alte Vorschau-Caches bereinigen: Altordner, Temp-Reste, zu alte/zu viele Bilder."""
+    if THUMB_OLD_DIR.exists():
+        shutil.rmtree(THUMB_OLD_DIR, ignore_errors=True)
     if not THUMB_DIR.is_dir():
         return
     now = time.time()
@@ -99,9 +124,11 @@ def cleanup_thumb_cache() -> None:
 def cleanup_startup_cache() -> None:
     """Beim Start den gesamten Laufzeit-Cache außer den Vorschaubildern löschen.
 
-    Entfernt streams/, preload/, slate/, alte thumbs/ sowie unbekannte Reste unter
-    cache/. Thumbs_v2 bleibt (wird von cleanup_thumb_cache separat bereinigt).
+    Migriert zunächst thumbs_v2 → thumbs und entfernt danach streams/, preload/,
+    slate/ sowie unbekannte Reste unter cache/. thumbs bleibt (wird von
+    cleanup_thumb_cache separat bereinigt).
     """
+    migrate_thumb_cache()
     if CACHE_DIR.is_dir():
         for entry in list(CACHE_DIR.iterdir()):
             if entry.name == THUMB_DIR.name:
@@ -1288,6 +1315,9 @@ class StreamWorker:
         tmpl = self._repeat_template
         self._repeat_template = None
         if tmpl is not None:
+            uid = str(tmpl.info.get("uid") or tmpl.uid or "")
+            if uid and not tmpl.info.get("system"):
+                delete_thumb(uid)
             with contextlib.suppress(FileNotFoundError):
                 os.remove(tmpl.ts_path)
 
@@ -1352,6 +1382,16 @@ class StreamWorker:
             self.producer_task.cancel()
         if self.filler_task is not None and not self.filler_task.done() and self.filler_task is not asyncio.current_task():
             self.filler_task.cancel()
+        cur = self._writing_seg
+        if cur is not None and not cur.info.get("system"):
+            uid = str(cur.uid or cur.info.get("uid") or "")
+            if uid:
+                delete_thumb(uid)
+        tmpl = getattr(self, "_repeat_template", None)
+        if tmpl is not None and tmpl is not cur:
+            uid = str(tmpl.info.get("uid") or "")
+            if uid:
+                delete_thumb(uid)
         self._writing_seg = None
         self._video_src = None
         self._seek_req = None
@@ -1599,6 +1639,8 @@ class StreamWorker:
                 if seg.uid:
                     self.held.discard(seg.uid)
                     self.scheduler.release(seg.uid)
+                if seg.uid and not seg.info.get("system") and not seg.info.get("repeat_copy"):
+                    delete_thumb(seg.uid)
                 self.state["current"] = None
                 self.state["position"] = None
                 self._switch_ack.set()
@@ -1609,6 +1651,9 @@ class StreamWorker:
             if seg.uid:
                 self.held.discard(seg.uid)
                 self.scheduler.release(seg.uid)
+            if (seg.uid and not seg.info.get("system") and not seg.info.get("repeat_copy")
+                    and not self.repeat_enabled):
+                delete_thumb(seg.uid)
             if self.repeat_enabled and not seg.info.get("system") and not seg.info.get("repeat_copy"):
                 # Originalvideo als Vorlage für die Wiederholungen behalten.
                 self._adopt_repeat_template(seg)
