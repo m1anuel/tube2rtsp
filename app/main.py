@@ -39,6 +39,7 @@ from .playout import (
     thumb_exists,
     thumb_path,
 )
+from .mqtt_bridge import MqttBridge
 from .scheduler import PlaylistManager
 from .util import clamp_int, setup_logging, slugify
 
@@ -82,7 +83,7 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.26"
+APP_VERSION = "1.45.27"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -447,10 +448,16 @@ async def lifespan(app: FastAPI):
     app.state.mtx = mtx
     app.state.manager = manager
     await manager.startup()
+    mqtt_bridge = MqttBridge(build_status, manager.skip_to_next_video, APP_VERSION)
+    app.state.mqtt = mqtt_bridge
+    with contextlib.suppress(Exception):
+        await mqtt_bridge.start()
     try:
         yield
     finally:
         log.info("tube2rtsp wird beendet …")
+        with contextlib.suppress(Exception):
+            await app.state.mqtt.stop()
         with contextlib.suppress(Exception):
             await manager.shutdown()
         with contextlib.suppress(Exception):

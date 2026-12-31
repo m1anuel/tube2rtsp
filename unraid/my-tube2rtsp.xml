@@ -27,4 +27,13 @@
   <Config Name="AppData" Target="/config" Default="/mnt/user/appdata/tube2rtsp" Mode="rw" Description="Konfiguration, Verlauf, Vorrats-Cache und optionale private Adapter (adapters/)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/tube2rtsp</Config>
   <Config Name="WebUI_PORT" Target="WEBUI_PORT" Default="8080" Mode="" Description="Interner WebUI-Port (muss zum Port-Mapping/Container-Port passen)." Type="Variable" Display="advanced" Required="false" Mask="false">8080</Config>
   <Config Name="RTSP_PORT" Target="RTSP_PORT" Default="8554" Mode="" Description="Interner RTSP-Port (muss zum Port-Mapping/Container-Port passen)." Type="Variable" Display="advanced" Required="false" Mask="false">8554</Config>
+  <Config Name="MQTT_ENABLED" Target="MQTT_ENABLED" Default="0" Mode="" Description="MQTT-Anbindung aktivieren (1 = an, 0 = aus). Broker-Zugangsdaten hier in den Container-Einstellungen eintragen, nicht im Image/Repo." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+  <Config Name="MQTT_HOST" Target="MQTT_HOST" Default="" Mode="" Description="MQTT-Broker-Host (z. B. Home-Assistant-IP). Leer = MQTT aus." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="MQTT_PORT" Target="MQTT_PORT" Default="1883" Mode="" Description="MQTT-Broker-Port (Standard 1883)." Type="Variable" Display="advanced" Required="false" Mask="false">1883</Config>
+  <Config Name="MQTT_USERNAME" Target="MQTT_USERNAME" Default="" Mode="" Description="MQTT-Benutzername (optional)." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="MQTT_PASSWORD" Target="MQTT_PASSWORD" Default="" Mode="" Description="MQTT-Passwort (optional)." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="MQTT_TOPIC_PREFIX" Target="MQTT_TOPIC_PREFIX" Default="tube2rtsp" Mode="" Description="Präfix für MQTT-Topics (Standard tube2rtsp)." Type="Variable" Display="advanced" Required="false" Mask="false">tube2rtsp</Config>
+  <Config Name="MQTT_DISCOVERY" Target="MQTT_DISCOVERY" Default="1" Mode="" Description="Home-Assistant-MQTT-Discovery veröffentlichen (1 = an, 0 = aus)." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
+  <Config Name="MQTT_DISCOVERY_PREFIX" Target="MQTT_DISCOVERY_PREFIX" Default="homeassistant" Mode="" Description="Home-Assistant-Discovery-Präfix (Standard homeassistant)." Type="Variable" Display="advanced" Required="false" Mask="false">homeassistant</Config>
+  <Config Name="MQTT_TLS" Target="MQTT_TLS" Default="0" Mode="" Description="MQTT über TLS verbinden (1 = an, 0 = aus)." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
 </Container>

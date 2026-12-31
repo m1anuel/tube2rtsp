@@ -103,6 +103,48 @@ sort order, and description.
 | Codec fallback to H.264 | Convert unsupported video codecs |
 | RTSP port | Display only; set through the deployment environment |
 
+## MQTT (optional, z. B. Home Assistant)
+
+MQTT is disabled by default and is configured **only through environment variables** of the container
+(credentials are never part of the repository or image). Set these in your Docker/Unraid settings:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MQTT_ENABLED` | `0` | `1` enables MQTT publishing and the next-video command |
+| `MQTT_HOST` | empty | Broker host (for example your Home Assistant IP); empty keeps MQTT off |
+| `MQTT_PORT` | `1883` | Broker port |
+| `MQTT_USERNAME` | empty | Broker username (optional) |
+| `MQTT_PASSWORD` | empty | Broker password (optional) |
+| `MQTT_CLIENT_ID` | `tube2rtsp` | MQTT client id |
+| `MQTT_TOPIC_PREFIX` | `tube2rtsp` | Prefix for all topics below |
+| `MQTT_TLS` | `0` | `1` connects with TLS using system CA certificates |
+| `MQTT_DISCOVERY` | `1` | Publishes Home Assistant discovery configs |
+| `MQTT_DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
+
+Topics (with the default prefix):
+
+- `<prefix>/status`: `online` / `offline` (retained, with Last Will).
+- `<prefix>/mix/current`: retained JSON of the current video (`title`, `site`, `site_id`, `uid`,
+  `duration`, `position`, `width`, `height`, `vcodec`, `status`, `readers`, `live`, `updated_at`).
+- `<prefix>/mix/next`: retained JSON of the next planned video (`title`, `site`, `site_id`, `uid`,
+  `duration`, `state`, `phase`, `pct`, `detail`, `updated_at`).
+- `<prefix>/mix/event`: non-retained JSON events (`current_changed`, `next_changed`,
+  `next_video_requested`, `next_video_failed`).
+- `<prefix>/mix/next/set`: command topic; publish `next` (or `1`/`true`) to switch the mix channel to
+  the next video. An MQTT button and the two sensors are announced to Home Assistant via MQTT discovery.
+
+Example (placeholders only; use your own values in your deployment settings):
+
+```yaml
+environment:
+  MQTT_ENABLED: "1"
+  MQTT_HOST: "<your-ha-ip>"
+  MQTT_PORT: "1883"
+  MQTT_USERNAME: "<mqtt-user>"
+  MQTT_PASSWORD: "<mqtt-password>"
+  MQTT_TOPIC_PREFIX: "tube2rtsp"
+```
+
 ## Web UI actions
 
 - **Next video** on the mix channel skips the current video and continues with the next video of
