@@ -1624,13 +1624,7 @@
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
     $('#set-ondemand-min').value = settings.ondemand_minutes ?? 5;
     $('#set-reencode').checked = settings.reencode_fallback !== false;
-    updatePreloadCountState();
     $('#set-port').textContent = settings.rtsp_port ?? 8554;
-  }
-
-  function updatePreloadCountState() {
-    const on = $('#set-preload-enabled').checked;
-    $('#set-preload-count').disabled = !on;
   }
 
   async function onSettingsSubmit(e) {
@@ -2188,7 +2182,6 @@
     $('#sites-list').addEventListener('click', onSitesClick);
     $('#sites-list').addEventListener('change', onSitesChange);
     $('#settings-form').addEventListener('submit', onSettingsSubmit);
-    $('#set-preload-enabled').addEventListener('change', updatePreloadCountState);
     $('#btn-clear-history').addEventListener('click', async () => {
       const btn = $('#btn-clear-history');
       if (btn.disabled) return;
