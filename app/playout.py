@@ -3878,6 +3878,11 @@ class PreloadManager:
         for entry in list(self.entries.values()):
             if entry.site_id not in enabled_ids and not entry.claimed and not entry.in_use:
                 self._abort_entry(entry, release=True)
+        # Wiederholen pausiert die Rotation: keine neuen Vorrats-Downloads starten,
+        # der bestehende Vorrat bleibt unverändert liegen (kein unnötiges Nachladen).
+        worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
+        if worker is not None and worker.kind == "mix" and getattr(worker, "repeat_enabled", False):
+            return
         if limit <= 0:
             for sid in list(self.queues):
                 self.reset_site(sid)
