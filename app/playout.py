@@ -553,9 +553,6 @@ class Segment:
     ts_path: str
     duration: float
     next_offset: float
-    # Optional: Zeitstempel dieses TS beim Senden per Copy-Remux auf diesen Offset
-    # umsetzen (streaming in den Publisher), statt die Datei vorab komplett neu zu schreiben.
-    rebase_offset: float | None = None
 
 
 class PublisherStopped(Exception):
@@ -621,10 +618,11 @@ hls: yes
 hlsAddress: 127.0.0.1:8888
 hlsAllowOrigin: '*'
 # Klassisches MPEG-TS-HLS (keine Low-Latency-Parts, kein separates Audio-FMP4):
-# maximal kompatibel mit iOS Safari über HTTP/1.1-Proxy. Kleine 1-s-Segmente und
-# nur 3 Segmente im Fenster halten die Live-Latenz am TV/Player gering (~3 s statt 10 s).
+# maximal kompatibel mit iOS Safari über HTTP/1.1-Proxy. 1-s-Zielsegmente (real
+# durch Keyframes ~1,5-2 s begrenzt) mit 5 Segmenten im Fenster: kleiner als die
+# alten 5x2 s, aber genug Puffer, damit Player bei GOP-Schwankungen nicht aussteigen.
 hlsVariant: mpegts
-hlsSegmentCount: 3
+hlsSegmentCount: 5
 hlsSegmentDuration: 1s
 hlsSegmentMaxSize: 50MB
 webrtc: no
@@ -1513,9 +1511,7 @@ class StreamWorker:
             seeked = False
             paused_abort = False
             try:
-                ok = await self._send_file(
-                    seg.ts_path, allow_switch_abort=True, rebase_offset=seg.rebase_offset,
-                )
+                ok = await self._send_file(seg.ts_path, allow_switch_abort=True)
             except SegmentSwitchAborted:
                 aborted = True
                 ok = False
@@ -1650,71 +1646,12 @@ class StreamWorker:
         )
         self._repeat_ctl.set()
 
-    async def _send_rebased(
-        self, path: str | Path, new_offset: float, allow_switch_abort: bool,
-    ) -> bool:
-        """Datei per Copy-Remux mit neuem Zeitstempel-Offset direkt in den Publisher streamen.
-
-        Statt die komplette TS-Datei vor dem Umschalten neu zu schreiben, wird sie
-        während des Sendens umgesetzt – das Weiterschalten beginnt dadurch sofort.
-        """
-        proc = self.proc
-        if proc is None or proc.stdin is None:
-            return False
-        cmd = [
-            FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin",
-            "-i", str(path), "-map", "0:v:0", "-map", "0:a:0?",
-            "-c", "copy",
-            "-output_ts_offset", f"{float(new_offset):.3f}",
-            "-muxdelay", "0", "-muxpreload", "0",
-            "-f", "mpegts", "pipe:1",
-        ]
-        remux = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        )
-        try:
-            assert remux.stdout is not None
-            while True:
-                if self.stop_event.is_set():
-                    return False
-                if allow_switch_abort and self.skip_event.is_set():
-                    raise SegmentSwitchAborted()
-                if self._seek_req is not None:
-                    raise SegmentSeekAborted()
-                if self._pause_req:
-                    raise SegmentPauseAborted()
-                chunk = await remux.stdout.read(65536)
-                if not chunk:
-                    break
-                proc.stdin.write(chunk)
-                await proc.stdin.drain()
-            rc = await remux.wait()
-            if rc != 0:
-                log.debug("[%s] Rebase-Remux fehlgeschlagen (rc=%s): %s", self.name, rc, path)
-                return False
-            return not self.stop_event.is_set()
-        except (SegmentSwitchAborted, SegmentSeekAborted, SegmentPauseAborted):
-            raise
-        except (BrokenPipeError, ConnectionResetError, RuntimeError, OSError) as exc:
-            if not self.stop_event.is_set():
-                log.debug("[%s] Schreiben zum Publisher abgebrochen: %s", self.name, exc)
-            return False
-        finally:
-            if remux.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    remux.kill()
-            with contextlib.suppress(BaseException):
-                await remux.wait()
-
     async def _send_file(
         self, path: str | Path, allow_switch_abort: bool = False, pace_duration: float = 0.0,
-        rebase_offset: float | None = None,
     ) -> bool:
         proc = self.proc
         if proc is None or proc.stdin is None:
             return False
-        if rebase_offset is not None:
-            return await self._send_rebased(path, rebase_offset, allow_switch_abort)
         try:
             with open(path, "rb") as fh:
                 total_size = 0
@@ -1878,29 +1815,6 @@ class StreamWorker:
             seg, new_offset, audio_sync=sync, audio_sync_duration=sync_dur, **kwargs,
         )
 
-    def _fast_rebase_segment(self, seg: Segment, new_offset: float) -> Segment | None:
-        """Vorschau-Segment ohne Dateikopie auf die neue Zeitachse legen.
-
-        Die Zeitstempel werden erst beim Senden gestreamt umgesetzt (siehe
-        `_send_file(rebase_offset=...)`). Das macht Weiterschalten sofort statt
-        erst nach einem kompletten Copy-Remux der ganzen Datei. Nur wenn noch ein
-        Tonversatz nachzukodieren ist, fällt der Aufrufer auf `_retime_any` zurück.
-        """
-        if abs(float(seg.info.get("audio_sync_pending") or 0.0)) > 0.005:
-            return None
-        if not Path(seg.ts_path).is_file():
-            return None
-        info = dict(seg.info)
-        info.pop("audio_sync_pending", None)
-        info.pop("audio_sync_duration", None)
-        info["offset"] = round(new_offset, 2)
-        info["start_pts"] = round(new_offset, 2)
-        return Segment(
-            uid=seg.uid, info=info, ts_path=seg.ts_path, duration=seg.duration,
-            next_offset=new_offset + float(seg.duration) + GAP,
-            rebase_offset=float(new_offset),
-        )
-
     async def _retime_segment(
         self, seg: Segment, new_offset: float,
         keep_src: bool = False, info_extra: dict[str, Any] | None = None,
@@ -2023,9 +1937,7 @@ class StreamWorker:
                         os.remove(qseg.ts_path)
                     continue
                 try:
-                    retimed = self._fast_rebase_segment(qseg, running)
-                    if retimed is None:
-                        retimed = await self._retime_any(qseg, running)
+                    retimed = await self._retime_any(qseg, running)
                 except asyncio.CancelledError:
                     self._drop_segment(qseg, remember_snap=False)
                     for rest in queued[pos + 1:]:
@@ -2098,9 +2010,7 @@ class StreamWorker:
             keep_ok = False
             if keep is not None:
                 try:
-                    retimed = self._fast_rebase_segment(keep, running)
-                    if retimed is None:
-                        retimed = await self._retime_any(keep, running)
+                    retimed = await self._retime_any(keep, running)
                 except asyncio.CancelledError:
                     self._drop_segment(keep, remember_snap=False)
                     for rest in after:
@@ -2120,9 +2030,7 @@ class StreamWorker:
             if keep_ok:
                 for pos, qseg in enumerate(after):
                     try:
-                        retimed = self._fast_rebase_segment(qseg, running)
-                        if retimed is None:
-                            retimed = await self._retime_any(qseg, running)
+                        retimed = await self._retime_any(qseg, running)
                     except asyncio.CancelledError:
                         self._drop_segment(qseg, remember_snap=False)
                         for rest in after[pos + 1:]:
@@ -2183,9 +2091,7 @@ class StreamWorker:
         new_seg: Segment | None = None
         if keep is not None:
             try:
-                new_seg = self._fast_rebase_segment(keep, base)
-                if new_seg is None:
-                    new_seg = await self._retime_any(keep, base)
+                new_seg = await self._retime_any(keep, base)
             except asyncio.CancelledError:
                 self._drop_segment(keep)
                 raise
