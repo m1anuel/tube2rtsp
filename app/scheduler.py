@@ -320,6 +320,10 @@ class PlaylistManager:
         for rt in self.runtimes.values():
             rt.filtered.clear()
 
+    def forget_taken(self, uid: str) -> None:
+        """Nur die interne uid→Titel-Zuordnung eines gespielten Videos aufräumen."""
+        self._taken_titles.pop(uid, None)
+
     def unpick(self, uid: str) -> None:
         """Nie gespieltes, nur vorausgewähltes Video wieder freigeben (nicht im Verlauf behalten)."""
         self.in_use.discard(uid)

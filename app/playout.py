@@ -121,6 +121,26 @@ def cleanup_thumb_cache() -> None:
                 p.unlink()
 
 
+def cleanup_orphan_thumbs(active_uids: set[str]) -> int:
+    """Vorschaubilder entfernen, die zu keinem aktiven/aktuellen Video mehr gehören."""
+    if not THUMB_DIR.is_dir():
+        return 0
+    active_names = {thumb_path(uid).name for uid in active_uids if uid}
+    now = time.time()
+    removed = 0
+    for p in THUMB_DIR.glob("*.jpg"):
+        if p.name.endswith(".tmp.jpg") or p.name in active_names:
+            continue
+        try:
+            if now - p.stat().st_mtime < 300:
+                continue  # junge Dateien schonen (falls gerade erzeugt)
+            p.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def cleanup_startup_cache() -> None:
     """Beim Start den gesamten Laufzeit-Cache außer den Vorschaubildern löschen.
 
@@ -3919,6 +3939,8 @@ class PreloadManager:
         """Alle Cache-Dateien eines gespielten Videos entfernen (Vorrat + Vorschaubild)."""
         if not uid:
             return
+        with contextlib.suppress(Exception):
+            self.scheduler.forget_taken(uid)
         entry = self.entries.get(uid)
         if entry is not None:
             if entry.claimed or entry.in_use:
@@ -4621,6 +4643,7 @@ class WorkerManager:
         self._slate: tuple[Path, float, float] | None = None
         self._slate_lock = asyncio.Lock()
         self._last_config_paths: set[str] = set()
+        self._thumb_gc_at: float = 0.0
         self._mix_idle_task: asyncio.Task | None = None
         self._mix_idle_since: float | None = None
         self._mix_user_stopped = False
@@ -5119,6 +5142,31 @@ class WorkerManager:
                     await self._stop_locked(worker)
                     self._next_start.pop(name, None)
             self._clear_idle_cache()
+            # Vorschaubild-Cache regelmäßig von verwaisten Bildern befreien.
+            if now - self._thumb_gc_at >= 300.0:
+                self._thumb_gc_at = now
+                active_uids: set[str] = set(self.preloader.entries.keys())
+                for w in list(self.workers.values()):
+                    c = (w.state.get("current") or {}) if isinstance(w.state, dict) else {}
+                    if c.get("uid") and not c.get("system"):
+                        active_uids.add(str(c["uid"]))
+                    for p in list(getattr(w, "pending_infos", []) or []):
+                        if p.get("uid"):
+                            active_uids.add(str(p["uid"]))
+                    prep_uid = getattr(w, "_preparing_uid", None)
+                    if prep_uid:
+                        active_uids.add(str(prep_uid))
+                    tmpl = getattr(w, "_repeat_template", None)
+                    if tmpl is not None:
+                        tu = str(tmpl.info.get("uid") or tmpl.uid or "")
+                        if tu:
+                            active_uids.add(tu)
+                    for u in list(getattr(w, "held", set()) or set()):
+                        active_uids.add(str(u))
+                cleanup_thumb_cache()
+                removed_thumbs = cleanup_orphan_thumbs(active_uids)
+                if removed_thumbs:
+                    log.info("Vorschaubild-Cache bereinigt: %d verwaiste Bilder entfernt", removed_thumbs)
 
     def _start_locked(
         self, name: str, kind: str, site_id: str | None, on_demand: bool = False,
