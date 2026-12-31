@@ -83,14 +83,15 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.30"
+APP_VERSION = "1.45.31"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
-# HLS-Player nahe am Live-Rand starten (bei 1-s-Segmenten und 3er-Fenster reicht -1 s),
-# sonst hängt der TV-Player mehrere Sekunden hinter der eigentlichen Wiedergabe.
-# EXT-X-START (ohne PRECISE) sagt dem nativen Player, nahe am Live-Rand zu starten.
-HLS_START_OFFSET = os.environ.get("HLS_START_OFFSET", "-1").strip()
+# HLS-Startabstand: "auto" richtet sich nach der tatsächlichen Segmentlänge
+# (Quell-GOPs können Segmente auf ~10 s strecken) und plant ein Segment Puffer
+# plus 2 s Reserve ein – sonst hungert der Player am Segmentende (Ruckeln).
+# Eine feste Zahl (z. B. "-6") kann per Env erzwungen werden.
+HLS_START_OFFSET = os.environ.get("HLS_START_OFFSET", "auto").strip()
 
 
 # ============================================================================ Validierung
@@ -481,18 +482,37 @@ async def player() -> FileResponse:
 
 
 def _add_hls_start_tag(text: str) -> str:
-    """In Medien-Playlists EXT-X-START nahe Live-Rand ergänzen (Master bleibt unverändert)."""
+    """In Medien-Playlists EXT-X-START passend zur Segmentlänge ergänzen."""
     if "#EXT-X-STREAM-INF" in text or "#EXTINF" not in text or "#EXT-X-START:" in text:
         return text
-    try:
-        float(HLS_START_OFFSET)
-    except ValueError:
-        return text
     lines = text.splitlines()
+    raw = HLS_START_OFFSET.strip()
+    value = raw
+    if raw.lower() == "auto":
+        durations: list[float] = []
+        for line in lines:
+            if line.startswith("#EXTINF:"):
+                try:
+                    durations.append(float(line.split(":", 1)[1].split(",", 1)[0]))
+                except (ValueError, IndexError):
+                    pass
+        if durations:
+            last = max(durations[-1], 0.1)
+            total = sum(durations)
+            # Ein Segment Puffer + 2 s Reserve, höchstens 60 % des Playlist-Fensters.
+            target = min(last + 2.0, max(0.5, total * 0.6))
+            value = f"-{target:.1f}"
+        else:
+            value = "-2.0"
+    else:
+        try:
+            float(raw)
+        except ValueError:
+            return text
     idx = 1
     if len(lines) > 1 and lines[1].startswith("#EXT-X-VERSION"):
         idx = 2
-    lines.insert(idx, f"#EXT-X-START:TIME-OFFSET={HLS_START_OFFSET}")
+    lines.insert(idx, f"#EXT-X-START:TIME-OFFSET={value}")
     return "\n".join(lines) + "\n"
 
 
