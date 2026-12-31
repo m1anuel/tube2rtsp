@@ -2674,6 +2674,28 @@ class StreamWorker:
             limit = self.store.videos_before_site_switch()
             self._update_cycle(by_id, order, site, limit)
             if self.mix_videos_on_site < limit:
+                # Ist das nächste Vorratsvideo noch nicht fertig, aber eine spätere
+                # Seite der Rotation hat schon eins: das nächstgelegene fertige
+                # vorziehen, statt auf das unfertige zu warten.
+                preloader = self.manager.preloader if self.manager is not None else None
+                if (self.kind == "mix" and preloader is not None and not locked
+                        and not preloader.has_ready(site["id"])):
+                    scan_id = site["id"]
+                    for _ in range(max(0, len(order) - 1)):
+                        scan_id = self.manager.next_rotation_site(order, scan_id)
+                        if scan_id == site["id"]:
+                            break
+                        cand = by_id.get(scan_id)
+                        if cand is not None and preloader.has_ready(scan_id):
+                            log.info(
+                                "[%s] %s noch nicht fertig – ziehe fertiges Video von %s vor",
+                                self.name, site.get("name", site["id"]), cand.get("name", scan_id),
+                            )
+                            self.mix_site_id = scan_id
+                            self.mix_videos_on_site = 0
+                            site = cand
+                            self._update_cycle(by_id, order, site, limit)
+                            break
                 item = await self.manager.pick_for_site(site)
                 if item is not None:
                     self.mix_videos_on_site += 1
@@ -3958,11 +3980,6 @@ class PreloadManager:
         for entry in list(self.entries.values()):
             if entry.site_id not in enabled_ids and not entry.claimed and not entry.in_use:
                 self._abort_entry(entry, release=True)
-        # Wiederholen pausiert die Rotation: keine neuen Vorrats-Downloads starten,
-        # der bestehende Vorrat bleibt unverändert liegen (kein unnötiges Nachladen).
-        worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
-        if worker is not None and worker.kind == "mix" and getattr(worker, "repeat_enabled", False):
-            return
         if limit <= 0:
             for sid in list(self.queues):
                 self.reset_site(sid)
@@ -4409,6 +4426,13 @@ class PreloadManager:
         self.kick()
 
     # ------------------------------------------------------------------ Schnittstelle zu den Workern
+    def has_ready(self, site_id: str) -> bool:
+        """Gibt es für diese Seite ein sofort startklares Vorratsvideo?"""
+        q = self.queues.get(site_id)
+        return bool(q and any(
+            e.state == "ready" and not e.claimed and not e.in_use for e in q
+        ))
+
     def take_reserved(self, site_id: str) -> VideoItem | None:
         """Nächstes reserviertes Video: fertige Einträge zuerst (sofort startklar),
         sonst den ältesten noch ladenden Eintrag."""

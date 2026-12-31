@@ -86,6 +86,8 @@ sort order, and description.
   parallel parts when the source supports it. Unplayable entries are skipped before they reach
   playback. The ready pool has a fixed size cap and refills as videos are consumed. The web UI
   shows pool status per site.
+- If the next scheduled video is not ready when it would be due, the nearest later ready video
+  in the rotation is played first; the unready one stays in the pool for later.
 - The pool fills after startup; slow sources may take a while until the first ready item exists.
 
 ## Settings
@@ -161,7 +163,8 @@ environment:
 - **Next video** on the mix channel skips the current video and continues with the next video of
   the rotation; the RTSP stream stays connected and clients keep playing without reconnecting.
 - **Repeat** (toggle next to Next video) loops the current mix video until switched off; the
-  stream stays connected, the rotation pauses and resumes afterwards.
+  stream stays connected, the rotation pauses and resumes afterwards. Preloading and processing
+  of upcoming videos continue in the background while repeating.
 - **Rotation chips** on the mix channel switch directly to a chosen active site; the RTSP stream
   stays connected and clients keep playing without reconnecting.
 - Per site: test, reload list, next video (restarts that site's stream), stop stream, edit, delete.
