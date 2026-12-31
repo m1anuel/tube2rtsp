@@ -22,6 +22,10 @@ import os
 import time
 from typing import Any, Awaitable, Callable
 
+from .playout import thumb_exists, thumb_path
+from .scheduler import parse_duration_seconds
+from .util import fmt_duration
+
 log = logging.getLogger("tube2rtsp.mqtt")
 
 
@@ -78,6 +82,8 @@ class MqttBridge:
         self._last_next: dict[str, Any] | None = None
         self._last_current_key: tuple[Any, ...] | None = None
         self._last_next_key: tuple[Any, ...] | None = None
+        self._last_current_thumb = ""
+        self._last_next_thumb = ""
         self._retain = True
 
     # ------------------------------------------------------------------ Lebenszyklus
@@ -217,12 +223,26 @@ class MqttBridge:
             })
 
     # ------------------------------------------------------------------ Veröffentlichen
-    def _publish(self, topic: str, payload: str, retain: bool = False, qos: int = 1) -> None:
+    def _publish(self, topic: str, payload: str | bytes, retain: bool = False, qos: int = 1) -> None:
         client = self._client
         if client is None or not self._connected:
             return
         with contextlib.suppress(Exception):
             client.publish(topic, payload, qos=qos, retain=retain)
+
+    @staticmethod
+    def _thumb_bytes(uid: str) -> bytes:
+        if not uid:
+            return b""
+        try:
+            path = thumb_path(uid)
+            if path.is_file():
+                data = path.read_bytes()
+                if data:
+                    return data
+        except OSError:
+            pass
+        return b""
 
     def _publish_event(self, event: dict[str, Any]) -> None:
         self._publish(f"{self._mix}/event", _json(event), retain=False, qos=1)
@@ -270,10 +290,28 @@ class MqttBridge:
             "payload_press": "next",
             "icon": "mdi:skip-next",
         }
+        current_image_cfg = {
+            **common,
+            "name": "Vorschaubild aktuelles Video",
+            "unique_id": "tube2rtsp_mix_current_thumbnail",
+            "image_topic": f"{self._mix}/current/thumbnail",
+            "content_type": "image/jpeg",
+            "icon": "mdi:image",
+        }
+        next_image_cfg = {
+            **common,
+            "name": "Vorschaubild nächstes Video",
+            "unique_id": "tube2rtsp_mix_next_thumbnail",
+            "image_topic": f"{self._mix}/next/thumbnail",
+            "content_type": "image/jpeg",
+            "icon": "mdi:image",
+        }
         for component, object_id, cfg in (
             ("sensor", "tube2rtsp_mix_current", current_cfg),
             ("sensor", "tube2rtsp_mix_next", next_cfg),
             ("button", "tube2rtsp_mix_next_button", button_cfg),
+            ("image", "tube2rtsp_mix_current_thumbnail", current_image_cfg),
+            ("image", "tube2rtsp_mix_next_thumbnail", next_image_cfg),
         ):
             topic = f"{self.discovery_prefix}/{component}/{object_id}/config"
             with contextlib.suppress(Exception):
@@ -290,12 +328,22 @@ class MqttBridge:
         now = round(time.time(), 3)
         cur = mix.get("current") or {}
         if cur and not cur.get("system"):
+            cur_uid = str(cur.get("uid") or "")
+            try:
+                cur_dur_s: float | None = (
+                    float(cur.get("duration")) if cur.get("duration") is not None else None
+                )
+            except (TypeError, ValueError):
+                cur_dur_s = None
+            cur_has_thumb = bool(cur_uid and thumb_exists(cur_uid))
             current = {
                 "title": str(cur.get("title") or ""),
                 "site": str(cur.get("site_name") or ""),
                 "site_id": str(cur.get("site_id") or ""),
-                "uid": str(cur.get("uid") or ""),
+                "uid": cur_uid,
                 "duration": cur.get("duration"),
+                "duration_seconds": round(cur_dur_s, 2) if cur_dur_s is not None else None,
+                "duration_text": fmt_duration(cur_dur_s) if cur_dur_s and cur_dur_s > 0 else "",
                 "position": cur.get("position"),
                 "width": cur.get("width"),
                 "height": cur.get("height"),
@@ -303,19 +351,25 @@ class MqttBridge:
                 "status": str(mix.get("status") or ""),
                 "readers": int(mix.get("readers") or 0),
                 "live": bool(mix.get("live")),
+                "has_thumbnail": cur_has_thumb,
+                "thumbnail_topic": f"{self._mix}/current/thumbnail",
                 "updated_at": now,
             }
             cur_key = (
                 "video", current["uid"], current["title"], current["site"],
-                current["status"], current["readers"], current["live"],
+                current["status"], current["readers"], current["live"], cur_has_thumb,
             )
         else:
+            cur_uid = ""
+            cur_has_thumb = False
             current = {
                 "title": "",
                 "site": "",
                 "site_id": "",
                 "uid": "",
                 "duration": None,
+                "duration_seconds": None,
+                "duration_text": "",
                 "position": None,
                 "width": None,
                 "height": None,
@@ -323,32 +377,50 @@ class MqttBridge:
                 "status": str(mix.get("status") or "idle"),
                 "readers": int(mix.get("readers") or 0),
                 "live": bool(mix.get("live")),
+                "has_thumbnail": False,
+                "thumbnail_topic": f"{self._mix}/current/thumbnail",
                 "updated_at": now,
             }
             cur_key = ("none", current["status"], current["readers"], current["live"])
         upcoming = mix.get("upcoming") or []
         nxt = upcoming[0] if upcoming else {}
         if nxt:
+            nxt_uid = str(nxt.get("uid") or "")
+            raw_dur = nxt.get("duration")
+            nxt_dur_s = parse_duration_seconds(raw_dur)
+            nxt_has_thumb = bool(nxt_uid and thumb_exists(nxt_uid))
             next_video = {
                 "title": str(nxt.get("title") or ""),
                 "site": str(nxt.get("site_name") or ""),
                 "site_id": str(nxt.get("site_id") or ""),
-                "uid": str(nxt.get("uid") or ""),
-                "duration": nxt.get("duration"),
+                "uid": nxt_uid,
+                "duration": raw_dur if raw_dur is not None else "",
+                "duration_seconds": round(float(nxt_dur_s), 2) if nxt_dur_s is not None else None,
+                "duration_text": (
+                    fmt_duration(nxt_dur_s) if nxt_dur_s is not None else str(raw_dur or "")
+                ),
                 "state": str(nxt.get("state") or ""),
                 "phase": str(nxt.get("phase") or ""),
                 "pct": nxt.get("pct"),
                 "detail": str(nxt.get("detail") or ""),
+                "has_thumbnail": nxt_has_thumb,
+                "thumbnail_topic": f"{self._mix}/next/thumbnail",
                 "updated_at": now,
             }
             next_key = (
                 next_video["uid"], next_video["title"], next_video["site"],
-                next_video["state"], next_video["phase"],
+                next_video["state"], next_video["phase"], nxt_has_thumb,
             )
         else:
+            nxt_uid = ""
+            nxt_has_thumb = False
             next_video = {
-                "title": "", "site": "", "site_id": "", "uid": "", "duration": "",
-                "state": "", "phase": "", "pct": None, "detail": "", "updated_at": now,
+                "title": "", "site": "", "site_id": "", "uid": "",
+                "duration": "", "duration_seconds": None, "duration_text": "",
+                "state": "", "phase": "", "pct": None, "detail": "",
+                "has_thumbnail": False,
+                "thumbnail_topic": f"{self._mix}/next/thumbnail",
+                "updated_at": now,
             }
             next_key = ("none",)
         if not self._connected:
@@ -365,6 +437,13 @@ class MqttBridge:
                 })
             self._last_current_key = cur_key
             self._last_current = current
+        cur_thumb_uid = cur_uid if cur_has_thumb else ""
+        if force or cur_thumb_uid != self._last_current_thumb:
+            self._publish(
+                f"{self._mix}/current/thumbnail",
+                self._thumb_bytes(cur_thumb_uid), retain=True, qos=1,
+            )
+            self._last_current_thumb = cur_thumb_uid
         if force or next_key != self._last_next_key:
             self._publish(f"{self._mix}/next", _json(next_video), retain=True, qos=1)
             if self._last_next_key is not None and next_key != self._last_next_key:
@@ -376,6 +455,13 @@ class MqttBridge:
                 })
             self._last_next_key = next_key
             self._last_next = next_video
+        nxt_thumb_uid = nxt_uid if nxt_has_thumb else ""
+        if force or nxt_thumb_uid != self._last_next_thumb:
+            self._publish(
+                f"{self._mix}/next/thumbnail",
+                self._thumb_bytes(nxt_thumb_uid), retain=True, qos=1,
+            )
+            self._last_next_thumb = nxt_thumb_uid
         if force:
             self._force_publish = False
 

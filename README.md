@@ -125,13 +125,18 @@ Topics (with the default prefix):
 
 - `<prefix>/status`: `online` / `offline` (retained, with Last Will).
 - `<prefix>/mix/current`: retained JSON of the current video (`title`, `site`, `site_id`, `uid`,
-  `duration`, `position`, `width`, `height`, `vcodec`, `status`, `readers`, `live`, `updated_at`).
+  `duration` in seconds, `duration_seconds`, `duration_text`, `position`, `width`, `height`, `vcodec`,
+  `status`, `readers`, `live`, `has_thumbnail`, `thumbnail_topic`, `updated_at`).
 - `<prefix>/mix/next`: retained JSON of the next planned video (`title`, `site`, `site_id`, `uid`,
-  `duration`, `state`, `phase`, `pct`, `detail`, `updated_at`).
+  `duration`, `duration_seconds`, `duration_text`, `state`, `phase`, `pct`, `detail`,
+  `has_thumbnail`, `thumbnail_topic`, `updated_at`).
+- `<prefix>/mix/current/thumbnail` and `<prefix>/mix/next/thumbnail`: retained JPEG preview image
+  (binary `image/jpeg`, empty payload clears it when no preview exists).
 - `<prefix>/mix/event`: non-retained JSON events (`current_changed`, `next_changed`,
   `next_video_requested`, `next_video_failed`).
 - `<prefix>/mix/next/set`: command topic; publish `next` (or `1`/`true`) to switch the mix channel to
-  the next video. An MQTT button and the two sensors are announced to Home Assistant via MQTT discovery.
+  the next video. Two sensors (current/next video), two image entities (preview images) and a next
+  button are announced to Home Assistant via MQTT discovery.
 
 Example (placeholders only; use your own values in your deployment settings):
 
