@@ -834,10 +834,12 @@ class StreamWorker:
         site_id: str | None = None,
         on_demand: bool = False,
         start_site_id: str | None = None,
+        start_on_site: int = 0,
     ) -> None:
         self.manager = manager
         self.store: ConfigStore = manager.store
         self.start_site_id = start_site_id
+        self.start_on_site = max(0, int(start_on_site or 0))
         self.scheduler: PlaylistManager = manager.scheduler
         self.name = name
         self.kind = kind                  # "mix" | "site"
@@ -2599,10 +2601,12 @@ class StreamWorker:
         if self.mix_site_id not in by_id:
             if self.start_site_id in by_id:
                 self.mix_site_id = self.start_site_id
+                self.mix_videos_on_site = max(0, int(self.start_on_site or 0))
             else:
                 self.mix_site_id = self.manager.rotation_start_site(order)
+                self.mix_videos_on_site = 0
             self.start_site_id = None
-            self.mix_videos_on_site = 0
+            self.start_on_site = 0
         attempts = 0
         while attempts <= len(order) and not self.stop_event.is_set():
             site = by_id.get(self.mix_site_id or "")
@@ -3777,12 +3781,20 @@ class PreloadManager:
         site_id: str | None = None
         on_site = 0
         if worker is not None and worker.kind == "mix":
-            site_id = worker.mix_site_id
-            on_site = worker.mix_videos_on_site
+            if worker.mix_site_id in by_id:
+                site_id = worker.mix_site_id
+                on_site = int(worker.mix_videos_on_site or 0)
+            elif getattr(worker, "start_site_id", None) in by_id:
+                site_id = worker.start_site_id
+                on_site = int(getattr(worker, "start_on_site", 0) or 0)
         if self.manager is not None:
             locked = self.manager.mix_locked_site_id()
             if locked and locked in by_id:
                 return [by_id[locked]] * count
+            if site_id not in by_id:
+                resume = self.manager.mix_resume_cursor()
+                if resume and resume[0] in by_id:
+                    site_id, on_site = resume
         if site_id not in by_id:
             site_id = (self.manager.rotation_start_site(order)
                        if self.manager is not None else order[0])
@@ -4507,6 +4519,11 @@ class WorkerManager:
         self._mix_random_start: str | None = None
         self._rotation_order: list[str] = []
         self._rotation_order_key: tuple[str, ...] = ()
+        # Letzte Mix-Position für den nächsten On-Demand-Start (Site + bereits
+        # gespielte Videos dieser Site), damit Playlist und Vorrat nach einem
+        # On-Demand-Stopp an derselben Stelle weiterlaufen.
+        self._mix_resume_site_id: str | None = None
+        self._mix_resume_on_site: int = 0
         self._deferred_path_cfgs: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ Start/Stop
@@ -4639,6 +4656,84 @@ class WorkerManager:
         self._mix_random_start = None
         self._rotation_order = []
         self._rotation_order_key = ()
+        self._mix_resume_site_id = None
+        self._mix_resume_on_site = 0
+
+    def mix_resume_cursor(self) -> tuple[str, int] | None:
+        sid = self._mix_resume_site_id
+        if not sid:
+            return None
+        if sid not in {s["id"] for s in self.store.enabled_sites()}:
+            return None
+        return sid, max(0, int(self._mix_resume_on_site or 0))
+
+    def _capture_mix_resume_cursor(self, worker: "StreamWorker") -> None:
+        """Position des nächsten noch nicht gespielten Mix-Videos merken.
+
+        Der Worker hat bereits bis zu `preload_count` Videos vorgepickt/queued.
+        Für die Playlist-Reihenfolge zählt das erste noch nicht gespielte Video:
+        dessen Aufnahme-Snapshot enthält Site und Zählerstand vor dem Pick.
+        """
+        if worker.kind != "mix":
+            return
+        sites = self.store.enabled_sites()
+        by_id = {s["id"]: s for s in sites}
+        order = [s["id"] for s in sites]
+        # Bevorzugt an der ersten noch fertigen Vorrats-Position weitermachen:
+        # so bleibt die Playlist-Reihenfolge "ready … ready, preparing, waiting …"
+        # und frühere Einträge müssen nicht neu geladen werden, während spätere
+        # schon fertig sind. (Der Worker hat die davorliegenden Einträge bereits
+        # verbraucht bzw. in seiner Warteschlange.)
+        base = self._rotation_sites_cycle(order)
+        for sid in base:
+            q = self.preloader.queues.get(sid) or ()
+            for ent in q:
+                if ent.claimed or ent.in_use or ent.state not in ("waiting", "preparing", "ready"):
+                    continue
+                if ent.state == "ready":
+                    self._mix_resume_site_id = sid
+                    self._mix_resume_on_site = 0
+                    log.debug(
+                        "[mix] Resume-Position (erster fertiger Vorrat): %s",
+                        (by_id.get(sid) or {}).get("name", sid),
+                    )
+                    return
+                break
+        first_uid = ""
+        for info in list(worker.pending_infos):
+            if not info.get("system") and not info.get("repeat_copy") and info.get("uid"):
+                first_uid = str(info.get("uid"))
+                break
+        prep_uid = getattr(worker, "_preparing_uid", None) or ""
+        if not first_uid and prep_uid:
+            first_uid = str(prep_uid)
+        snap = worker._pick_snapshots.get(first_uid) if first_uid else None
+        site_id: str | None = None
+        on_site = 0
+        if snap is not None:
+            _seq, prev_site, prev_count = snap
+            if prev_site in by_id:
+                site_id = prev_site
+                on_site = max(0, int(prev_count or 0))
+        if site_id is None:
+            if worker.mix_site_id in by_id:
+                limit = self.store.videos_before_site_switch()
+                on_site = max(0, int(worker.mix_videos_on_site or 0))
+                if on_site < limit:
+                    site_id = worker.mix_site_id
+                else:
+                    site_id = self.next_rotation_site(order, worker.mix_site_id)
+                    on_site = 0
+            else:
+                site_id = self.rotation_start_site(order)
+                on_site = 0
+        if site_id:
+            self._mix_resume_site_id = site_id
+            self._mix_resume_on_site = int(on_site)
+            log.debug(
+                "[mix] Resume-Position gemerkt: %s (%d)",
+                (by_id.get(site_id) or {}).get("name", site_id), on_site,
+            )
 
     async def pick_for_site(self, site: dict[str, Any]) -> VideoItem | None:
         """Nächstes Video einer Seite: zuerst aus dem vorab geladenen Vorrat, sonst frisch."""
@@ -4878,7 +4973,10 @@ class WorkerManager:
                 if worker.task is not None and worker.task.done():
                     self.workers.pop(name, None)
                     if name == MIX_STREAM:
-                        self.reset_random_start()
+                        # Zufallsreihenfolge NICHT zurücksetzen: Der Vorrat ist entlang
+                        # dieser Reihenfolge vorgeladen; ein Neumischen beim On-Demand-
+                        # Stopp würde fertige spätere Videos vor noch wartende frühere
+                        # einsortieren (Playlist-Reihenfolge ≠ Ladefortschritt).
                         self._mix_idle_since = None
                         self.preloader.cleanup_played()
                         self.preloader.kick()
@@ -4916,7 +5014,15 @@ class WorkerManager:
         self, name: str, kind: str, site_id: str | None, on_demand: bool = False,
         start_site_id: str | None = None,
     ) -> StreamWorker:
-        worker = StreamWorker(self, name, kind, site_id, on_demand=on_demand, start_site_id=start_site_id)
+        start_on_site = 0
+        if name == MIX_STREAM and kind == "mix" and start_site_id is None:
+            resume = self.mix_resume_cursor()
+            if resume is not None:
+                start_site_id, start_on_site = resume
+        worker = StreamWorker(
+            self, name, kind, site_id, on_demand=on_demand,
+            start_site_id=start_site_id, start_on_site=start_on_site,
+        )
         self.workers[name] = worker
         worker.start()
         if name == MIX_STREAM:
@@ -4986,7 +5092,10 @@ class WorkerManager:
             self._mix_idle_task = None
         self.workers.pop(worker.name, None)
         if worker.name == MIX_STREAM:
-            self.reset_random_start()
+            # Reihenfolge beibehalten und Resume-Position merken, damit der bestehende
+            # Vorrat in derselben Playlist-Reihenfolge weiter vorgeladen und beim
+            # nächsten Start ohne Umordnung genutzt wird.
+            self._capture_mix_resume_cursor(worker)
             self._mix_idle_since = None
         await worker.stop()
         if worker.name in self._deferred_path_cfgs:
