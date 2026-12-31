@@ -2737,6 +2737,13 @@ class StreamWorker:
             dur = 0.0
         resolved = entry.resolved or ResolvedStream(mode="http", url=item.url, label="Vorrat")
         sync_seconds = get_audio_sync_seconds(self.store.settings) if astreams else 0.0
+        # Tonversatz ist beim Vorladen bereits in norm.ts eingebacken. Nur wenn die
+        # Einstellung seitdem geändert wurde, muss die Differenz beim Start neu
+        # kodiert werden; sonst reicht ein schneller Copy-Remux (kein 30-s-Warten).
+        baked_sync = float(getattr(entry, "audio_sync_seconds", 0.0) or 0.0)
+        pending_sync = sync_seconds - baked_sync
+        if abs(pending_sync) <= 0.005:
+            pending_sync = 0.0
         try:
             sync_duration = float(vstream.get("duration") or dur or 0.0)
         except Exception:
@@ -2771,7 +2778,7 @@ class StreamWorker:
                     os.link(src, raw_path)
                 except OSError:
                     shutil.copyfile(src, raw_path)
-                info["audio_sync_pending"] = sync_seconds
+                info["audio_sync_pending"] = pending_sync
                 info["audio_sync_duration"] = sync_duration
                 info["size"] = raw_path.stat().st_size
                 seg = Segment(
@@ -2781,7 +2788,7 @@ class StreamWorker:
             else:
                 seg = await self._retime_segment(
                     pseudo, offset, keep_src=True, out_dir=out_dir,
-                    audio_sync=sync_seconds, audio_sync_duration=sync_duration, probe=False,
+                    audio_sync=pending_sync, audio_sync_duration=sync_duration, probe=False,
                 )
             self.next_offset = seg.next_offset
         finally:
@@ -3650,6 +3657,7 @@ class PreloadEntry:
     media_path: str = ""
     norm_ts: str = ""                 # vorbereitetes, lautheitsnormalisiertes MPEG-TS (schneller Start)
     loudness_gain_db: float = 0.0
+    audio_sync_seconds: float = 0.0   # im norm.ts bereits eingebackener Tonversatz
     size: int = 0
     error: str = ""
     resolved: ResolvedStream | None = None
@@ -4129,6 +4137,7 @@ class PreloadManager:
             # Copy-Remux auf die aktuelle Zeitachse nötig (kein Warten auf AAC-Encode).
             norm_ts = ""
             loudness_gain = 0.0
+            sync_seconds = 0.0
             if vcodec in ("h264", "hevc") and not entry.stop_event.is_set():
                 try:
                     entry.detail = "Bereite Wiedergabe vor …"
@@ -4139,6 +4148,7 @@ class PreloadManager:
                     if entry.stop_event.is_set():
                         raise PublisherStopped("gestoppt")
                     norm_path = dl_dir / "norm.ts"
+                    sync_seconds = get_audio_sync_seconds(self.store.settings) if astreams else 0.0
                     cmd = [
                         FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                         "-i", str(media_path),
@@ -4146,12 +4156,14 @@ class PreloadManager:
                         "-c:v", "copy",
                     ]
                     if astreams:
-                        # Tonversatz (audio_sync_seconds) wird erst beim Abspiel-Remux angewendet,
-                        # damit Einstellungsänderungen ohne erneutes Vorladen wirken.
+                        # Tonversatz direkt beim Vorladen in norm.ts einbacken: Beim
+                        # Abspielen ist dann nur noch ein schneller Copy-Remux nötig.
+                        # Ändert sich die Einstellung später, wird die Differenz beim
+                        # Abspiel-Remux nachgezogen (siehe _prepare_preloaded_ts).
                         cmd += [
                             "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k",
                             "-ar", "48000", "-ac", "2",
-                            "-af", ",".join(audio_norm_filters(loudness_gain)),
+                            "-af", ",".join(audio_norm_filters(loudness_gain, sync_seconds, actual_dur)),
                         ]
                     else:
                         cmd += ["-an"]
@@ -4198,6 +4210,7 @@ class PreloadManager:
             entry.loudness_gain_db = loudness_gain
             if norm_ts:
                 entry.norm_ts = norm_ts
+                entry.audio_sync_seconds = sync_seconds
                 entry.media_path = ""
                 entry.size = Path(norm_ts).stat().st_size
             else:
