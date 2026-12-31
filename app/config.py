@@ -29,6 +29,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "audio_sync_seconds": 0.0,    # Tonversatz in Sekunden (-10.0 bis +10.0; + = Ton später)
     "loudness_offset_db": 0.0,    # Lautstärke relativ zu YouTube (-20 bis +20 dB; 0 = YouTube-Niveau)
     "reencode_fallback": True,    # unbekannte Codecs notfalls zu H.264 wandeln
+    "hls_low_latency": False,     # experimentelles LL-HLS (fMP4-Parts) statt klassischem MPEG-TS-HLS
     "mix_enabled": True,          # Mix-Kanal aktiv
     "mix_on_demand": True,        # Mix-Kanal nur bei Zugriff starten, ohne Zuschauer stoppen
     "ondemand_minutes": 5,        # gemeinsamer On-Demand-Nachlauf (Mix + Seiten) in Minuten (5er-Schritte)
@@ -90,6 +91,8 @@ def _clean_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     out["videos_before_site_switch"] = clamp_int(raw.get("videos_before_site_switch", 3), 1, 999, 3)
     if "reencode_fallback" in raw:
         out["reencode_fallback"] = bool(raw["reencode_fallback"])
+    if "hls_low_latency" in raw:
+        out["hls_low_latency"] = bool(raw["hls_low_latency"])
     if "mix_enabled" in raw:
         out["mix_enabled"] = bool(raw["mix_enabled"])
     if "mix_on_demand" in raw:

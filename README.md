@@ -107,6 +107,7 @@ sort order, and description.
 | Mix channel on-demand | Start the mix only on RTSP/HLS access and stop it after the grace period without viewers |
 | On-demand grace period (mix + site channels) | How long on-demand streams (mix and per-site channels) keep running without viewers before stopping, in minutes with 5-minute steps (default 5, range 5–1440) |
 | Codec fallback to H.264 | Convert unsupported video codecs |
+| LL-HLS (experimental) | Uses low-latency HLS (fMP4 parts, 200 ms) instead of classic MPEG-TS HLS; may not be supported by every TV player, takes effect after a container restart |
 | RTSP port | Display only; set through the deployment environment |
 
 ## MQTT (optional, z. B. Home Assistant)

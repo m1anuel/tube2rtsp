@@ -272,6 +272,16 @@
             <small data-i18n="chk_reencode_help">Wandelt unbekannte Codecs notfalls um.</small>
           </div>
         </div>
+        <div class="field toggle">
+          <span class="switch">
+            <input id="set-hls-lowlatency" name="hls_low_latency" type="checkbox">
+            <span class="slider"></span>
+          </span>
+          <div class="toggle-body">
+            <span data-i18n="chk_hls_lowlatency">LL-HLS (Low-Latency, experimentell)</span>
+            <small data-i18n="chk_hls_lowlatency_help">Kürzere HLS-Teile für geringere Latenz; nicht jeder TV-Player unterstützt LL-HLS. Wird nach Container-Neustart aktiv.</small>
+          </div>
+        </div>
 
         <div class="settings-foot">
           <div class="rtsp-note"><span data-i18n="rtsp_port_pre">Der RTSP-Port (</span><span id="set-port">8554</span><span data-i18n="rtsp_port_post">) wird im Container/Template festgelegt.</span></div>
@@ -332,6 +342,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=73"></script>
+  <script src="/static/app.js?v=74"></script>
 </body>
 </html>

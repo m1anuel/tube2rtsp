@@ -324,6 +324,21 @@ class PlaylistManager:
         """Nur die interne uid→Titel-Zuordnung eines gespielten Videos aufräumen."""
         self._taken_titles.pop(uid, None)
 
+    def register_restored(self, item: VideoItem) -> None:
+        """Wiederhergestelltes Vorratsvideo als ausgewählt/reserviert eintragen."""
+        now = time.time()
+        self.in_use.add(item.uid)
+        rt = self.runtime(item.site_id)
+        rt.history[item.id] = rt.history.get(item.id, now)
+        rt.history.move_to_end(item.id)
+        self._trim_history(rt)
+        key = self._title_key(item.title)
+        if key:
+            self._taken_titles[item.uid] = key
+            if key not in self.title_history:
+                self._remember_title(key, now)
+        self._save_history()
+
     def unpick(self, uid: str) -> None:
         """Nie gespieltes, nur vorausgewähltes Video wieder freigeben (nicht im Verlauf behalten)."""
         self.in_use.discard(uid)

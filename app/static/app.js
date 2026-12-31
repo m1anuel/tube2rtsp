@@ -82,6 +82,8 @@
       chk_mix_ondemand: 'Mix-Kanal On-Demand (startet bei Zugriff, stoppt ohne Zuschauer)',
       chk_reencode: 'Codec-Fallback auf H.264',
       chk_reencode_help: 'Wandelt unbekannte Video-Codecs notfalls zu H.264 um.',
+      chk_hls_lowlatency: 'LL-HLS (Low-Latency, experimentell)',
+      chk_hls_lowlatency_help: 'Kürzere HLS-Teile für geringere Latenz; nicht jeder TV-Player unterstützt LL-HLS. Wird nach Container-Neustart aktiv.',
       settings_group_playlist: 'Playlist & Auswahl',
       settings_group_preload: 'Vorladen & Netzwerk',
       settings_group_playback: 'Wiedergabe & Mix',
@@ -368,6 +370,8 @@
       chk_mix_ondemand: 'Mix channel on-demand (starts on access, stops without viewers)',
       chk_reencode: 'Codec fallback to H.264',
       chk_reencode_help: 'Converts unknown video codecs to H.264 if needed.',
+      chk_hls_lowlatency: 'LL-HLS (low latency, experimental)',
+      chk_hls_lowlatency_help: 'Shorter HLS parts for lower latency; not every TV player supports LL-HLS. Takes effect after a container restart.',
       settings_group_playlist: 'Playlist & selection',
       settings_group_preload: 'Preload & network',
       settings_group_playback: 'Playback & mix',
@@ -1629,6 +1633,8 @@
     $('#set-download-limit').value = settings.download_limit_mbps ?? 0;
     $('#set-ondemand-min').value = settings.ondemand_minutes ?? 5;
     $('#set-reencode').checked = settings.reencode_fallback !== false;
+    const hlsLow = $('#set-hls-lowlatency');
+    if (hlsLow) hlsLow.checked = !!settings.hls_low_latency;
     $('#set-port').textContent = settings.rtsp_port ?? 8554;
   }
 
@@ -1648,6 +1654,7 @@
       download_limit_mbps: Math.max(0, Math.min(10000, Math.round((parseInt($('#set-download-limit').value, 10) || 0) / 10) * 10)),
       ondemand_minutes: Math.max(5, Math.min(1440, Math.round((parseInt($('#set-ondemand-min').value, 10) || 5) / 5) * 5)),
       reencode_fallback: $('#set-reencode').checked,
+      hls_low_latency: !!($('#set-hls-lowlatency') && $('#set-hls-lowlatency').checked),
     };
     try {
       const res = await api('/api/settings', { method: 'PUT', body: JSON.stringify(body) });

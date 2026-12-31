@@ -6,7 +6,7 @@ IMAGE="${IMAGE:-ghcr.io/m1anuel/tube2rtsp:latest}"
 TEMPLATE_URL="${TEMPLATE_URL:-https://raw.githubusercontent.com/m1anuel/tube2rtsp/main/unraid/my-tube2rtsp.xml}"
 TEMPLATE_DIR="${TEMPLATE_DIR:-/boot/config/plugins/dockerMan/templates-user}"
 NAME="${NAME:-tube2rtsp}"
-APPDATA="${APPDATA:-/mnt/user/appdata/tube2rtsp}"
+APPDATA="${APPDATA:-/mnt/cache/appdata/tube2rtsp}"
 WEBUI="${WEBUI_PORT:-8080}"
 RTSP="${RTSP_PORT:-8554}"
 

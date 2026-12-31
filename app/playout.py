@@ -27,7 +27,7 @@ from . import adapters
 from .adapters import ResolvedStream, VideoItem
 from .config import CACHE_DIR, ConfigStore, SITE_PATH_PREFIX, site_path
 from .scheduler import PlaylistManager
-from .util import fmt_duration, human_bytes
+from .util import atomic_write_json, fmt_duration, human_bytes, read_json
 
 log = logging.getLogger("tube2rtsp.playout")
 
@@ -41,6 +41,7 @@ ONDEMAND_CMD = os.environ.get("ONDEMAND_CMD", "python3 /app/scripts/ondemand.py"
 
 MIX_STREAM = "tube2rtsp"
 PRELOAD_DIR = CACHE_DIR / "preload"
+PRELOAD_MANIFEST = CACHE_DIR / "preload.json"
 # Vorschaubilder werden aus mehreren Zeitpunkten gewählt statt immer bei 1 s
 # (dort sind viele Videos noch schwarz/Intro). Ordner heißt schlicht "thumbs";
 # ein früherer Ordner "thumbs_v2" wird beim Start automatisch dorthin migriert.
@@ -151,7 +152,8 @@ def cleanup_startup_cache() -> None:
     migrate_thumb_cache()
     if CACHE_DIR.is_dir():
         for entry in list(CACHE_DIR.iterdir()):
-            if entry.name == THUMB_DIR.name:
+            # Vorschaubilder, fertiger Vorrat und dessen Manifest überleben den Start.
+            if entry.name in (THUMB_DIR.name, PRELOAD_DIR.name, PRELOAD_MANIFEST.name):
                 continue
             try:
                 if entry.is_dir():
@@ -653,14 +655,32 @@ def _download_aborted(obj: Any) -> bool:
 
 # ============================================================================ MediaMTX
 class MediaMTX:
-    def __init__(self, config_path: Path) -> None:
+    def __init__(self, config_path: Path, hls_low_latency: bool = False) -> None:
         self.config_path = config_path
+        self.hls_low_latency = bool(hls_low_latency)
         self.proc: asyncio.subprocess.Process | None = None
         self.stderr_task: asyncio.Task | None = None
         self.client = httpx.AsyncClient(base_url=MEDIAMTX_API, timeout=httpx.Timeout(8.0, connect=3.0))
         self._stopping = False
 
     def write_config(self) -> None:
+        if self.hls_low_latency:
+            hls_block = """# Experimentelles Low-Latency-HLS (fMP4-Parts, 200 ms) für geringere Latenz.
+# Nicht jeder TV-/HLS-Player unterstützt LL-HLS – bei Problemen abschalten.
+hlsVariant: lowLatency
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsSegmentMaxSize: 50MB"""
+        else:
+            hls_block = """# Klassisches MPEG-TS-HLS (keine Low-Latency-Parts, kein separates Audio-FMP4):
+# maximal kompatibel mit iOS Safari über HTTP/1.1-Proxy. 1-s-Zielsegmente (real
+# durch Keyframes ~1,5-2 s begrenzt) mit 5 Segmenten im Fenster: kleiner als die
+# alten 5x2 s, aber genug Puffer, damit Player bei GOP-Schwankungen nicht aussteigen.
+hlsVariant: mpegts
+hlsSegmentCount: 5
+hlsSegmentDuration: 1s
+hlsSegmentMaxSize: 50MB"""
         cfg = f"""# Automatisch erzeugt von tube2rtsp
 logLevel: info
 logDestinations: [stdout]
@@ -677,14 +697,7 @@ rtmp: no
 hls: yes
 hlsAddress: 127.0.0.1:8888
 hlsAllowOrigin: '*'
-# Klassisches MPEG-TS-HLS (keine Low-Latency-Parts, kein separates Audio-FMP4):
-# maximal kompatibel mit iOS Safari über HTTP/1.1-Proxy. 1-s-Zielsegmente (real
-# durch Keyframes ~1,5-2 s begrenzt) mit 5 Segmenten im Fenster: kleiner als die
-# alten 5x2 s, aber genug Puffer, damit Player bei GOP-Schwankungen nicht aussteigen.
-hlsVariant: mpegts
-hlsSegmentCount: 5
-hlsSegmentDuration: 1s
-hlsSegmentMaxSize: 50MB
+{hls_block}
 webrtc: no
 srt: no
 moq: no
@@ -3789,6 +3802,7 @@ class PreloadEntry:
     norm_ts: str = ""                 # vorbereitetes, lautheitsnormalisiertes MPEG-TS (schneller Start)
     loudness_gain_db: float = 0.0
     audio_sync_seconds: float = 0.0   # im norm.ts bereits eingebackener Tonversatz
+    loudness_offset_db: float = 0.0   # im norm.ts eingebackener Lautstärke-Offset
     size: int = 0
     error: str = ""
     resolved: ResolvedStream | None = None
@@ -3824,11 +3838,30 @@ class PreloadManager:
         self._wake_event: asyncio.Event | None = None
         self._started = False
         self._exhausted_sites: set[str] = set()
+        self._manifest_sig = ""
 
     # ------------------------------------------------------------------ Lebenszyklus
     async def start(self) -> None:
-        shutil.rmtree(PRELOAD_DIR, ignore_errors=True)
         PRELOAD_DIR.mkdir(parents=True, exist_ok=True)
+        restored = 0
+        try:
+            restored = self._restore_manifest()
+        except Exception:
+            log.exception("Vorrats-Manifest konnte nicht geladen werden")
+            restored = 0
+        if restored <= 0:
+            # Kein gültiges Manifest → wie bisher frisch mit leerem Vorrat starten.
+            for child in list(PRELOAD_DIR.iterdir()):
+                if child.is_dir():
+                    shutil.rmtree(child, ignore_errors=True)
+                else:
+                    with contextlib.suppress(OSError):
+                        child.unlink()
+            with contextlib.suppress(OSError):
+                PRELOAD_MANIFEST.unlink()
+        else:
+            self._cleanup_unreferenced_preload_dirs()
+            log.info("Vorrat aus letztem Lauf wiederhergestellt: %d fertige Videos", restored)
         self._wake_event = asyncio.Event()
         self._started = True
         self._supervisor = asyncio.create_task(self._supervise(), name="preload-supervisor")
@@ -3840,11 +3873,17 @@ class PreloadManager:
             with contextlib.suppress(BaseException):
                 await self._supervisor
             self._supervisor = None
+        # Fertige Vorratsvideos samt Manifest für den nächsten Start behalten.
+        self.save_manifest(force=True)
         for entry in list(self.entries.values()):
+            if entry.claimed or entry.in_use:
+                continue
+            if entry.state == "ready" and (entry.norm_ts or entry.media_path):
+                continue
             self._abort_entry(entry, release=True)
         self.entries.clear()
         self.queues.clear()
-        shutil.rmtree(PRELOAD_DIR, ignore_errors=True)
+        self.deferred.clear()
 
     def kick(self) -> None:
         if self._wake_event is not None:
@@ -3852,6 +3891,211 @@ class PreloadManager:
 
     def _wake(self, site_id: str | None = None) -> None:
         self.kick()
+
+    # ------------------------------------------------------------------ Vorrat über Neustarts
+    def _cleanup_unreferenced_preload_dirs(self) -> None:
+        keep = {
+            Path(e.media_dir).resolve()
+            for e in self.entries.values()
+            if e.state == "ready" and e.media_dir
+        }
+        if not PRELOAD_DIR.is_dir():
+            return
+        for site_dir in list(PRELOAD_DIR.iterdir()):
+            if not site_dir.is_dir():
+                with contextlib.suppress(OSError):
+                    site_dir.unlink()
+                continue
+            for sub in list(site_dir.iterdir()):
+                try:
+                    if sub.resolve() in keep:
+                        continue
+                    if sub.is_dir():
+                        shutil.rmtree(sub, ignore_errors=True)
+                    else:
+                        sub.unlink()
+                except OSError:
+                    continue
+            with contextlib.suppress(OSError):
+                if not any(site_dir.iterdir()):
+                    site_dir.rmdir()
+
+    def _manifest_data(self) -> dict[str, Any]:
+        ready_queues: dict[str, list[dict[str, Any]]] = {}
+        preload_root = PRELOAD_DIR.resolve()
+        for sid, q in self.queues.items():
+            out: list[dict[str, Any]] = []
+            for e in q:
+                if e.claimed or e.in_use or e.state != "ready":
+                    continue
+                if not (e.norm_ts or e.media_path):
+                    continue
+                d: dict[str, Any] = {
+                    "item": {**e.item.to_dict(), "sort": e.item.sort},
+                    "norm_rel": "", "media_rel": "",
+                    "loudness_gain_db": e.loudness_gain_db,
+                    "audio_sync_seconds": e.audio_sync_seconds,
+                    "loudness_offset_db": e.loudness_offset_db,
+                    "size": int(e.size or 0),
+                }
+                ok = True
+                for key, val in (("norm_rel", e.norm_ts), ("media_rel", e.media_path)):
+                    if not val:
+                        continue
+                    try:
+                        p = Path(val).resolve()
+                        if not p.is_file() or preload_root not in p.parents:
+                            ok = False
+                            break
+                        d[key] = str(p.relative_to(preload_root))
+                    except Exception:
+                        ok = False
+                        break
+                if not ok:
+                    continue
+                if e.resolved is not None:
+                    d["resolved"] = {
+                        "mode": e.resolved.mode, "url": e.resolved.url,
+                        "headers": dict(e.resolved.headers or {}),
+                        "format": e.resolved.format, "impersonate": bool(e.resolved.impersonate),
+                        "label": e.resolved.label, "referer": e.resolved.referer,
+                    }
+                out.append(d)
+            if out:
+                ready_queues[sid] = out
+        rot: dict[str, Any] = {}
+        if self.manager is not None:
+            rot = {
+                "order_key": list(self.manager._rotation_order_key),
+                "order": list(self.manager._rotation_order),
+                "random_start": self.manager._mix_random_start,
+                "resume_site_id": self.manager._mix_resume_site_id,
+                "resume_on_site": self.manager._mix_resume_on_site,
+            }
+        return {"version": 1, "saved_at": round(time.time(), 3), "rotation": rot, "queues": ready_queues}
+
+    def save_manifest(self, force: bool = False) -> None:
+        if not self._started and not force:
+            return
+        try:
+            data = self._manifest_data()
+        except Exception:
+            return
+        sig_data = {k: v for k, v in data.items() if k != "saved_at"}
+        sig = json.dumps(sig_data, sort_keys=True, ensure_ascii=False)
+        if not force and sig == self._manifest_sig:
+            return
+        self._manifest_sig = sig
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(PRELOAD_MANIFEST, data)
+        except Exception:
+            log.debug("Vorrats-Manifest konnte nicht gespeichert werden", exc_info=True)
+
+    def _restore_manifest(self) -> int:
+        raw = read_json(PRELOAD_MANIFEST, None)
+        if not isinstance(raw, dict) or int(raw.get("version") or 0) != 1:
+            return 0
+        sites = {s["id"]: s for s in self.store.enabled_sites()}
+        if not sites:
+            return 0
+        cur_sync = get_audio_sync_seconds(self.store.settings)
+        cur_loud = get_loudness_offset_db(self.store.settings)
+        # Rotation/Sitzungsposition wiederherstellen, wenn die Seitenliste gleich ist.
+        if self.manager is not None:
+            rot = raw.get("rotation") or {}
+            enabled_order = [s["id"] for s in self.store.enabled_sites()]
+            rkey = rot.get("order_key")
+            if (isinstance(rkey, list) and tuple(enabled_order) == tuple(str(x) for x in rkey)):
+                order = [str(x) for x in (rot.get("order") or []) if str(x) in sites]
+                if order and sorted(order) == sorted(enabled_order):
+                    self.manager._rotation_order = order
+                    self.manager._rotation_order_key = tuple(str(x) for x in rkey)
+                    rs = rot.get("random_start")
+                    self.manager._mix_random_start = str(rs) if rs in sites else None
+                    rrs = rot.get("resume_site_id")
+                    self.manager._mix_resume_site_id = str(rrs) if rrs in sites else None
+                    try:
+                        self.manager._mix_resume_on_site = max(0, int(rot.get("resume_on_site") or 0))
+                    except Exception:
+                        self.manager._mix_resume_on_site = 0
+        restored = 0
+        preload_root = PRELOAD_DIR.resolve()
+        queues = raw.get("queues")
+        if not isinstance(queues, dict):
+            return 0
+        for sid, items in queues.items():
+            site = sites.get(sid)
+            if site is None or not isinstance(items, list):
+                continue
+            q = self.queues.setdefault(sid, deque())
+            for d in items:
+                if not isinstance(d, dict):
+                    continue
+                try:
+                    item_d = d.get("item") or {}
+                    item = VideoItem(
+                        site_id=str(item_d.get("site_id") or sid),
+                        site_name=str(item_d.get("site_name") or site.get("name") or sid),
+                        id=str(item_d["id"]), title=str(item_d.get("title") or ""),
+                        url=str(item_d["url"]), duration=str(item_d.get("duration") or ""),
+                        sort=str(item_d.get("sort") or ""),
+                    )
+                    if item.site_id != sid or item.uid in self.entries:
+                        continue
+                    norm_ts = ""
+                    media_path = ""
+                    ok = True
+                    for key, dest in (("norm_rel", "norm"), ("media_rel", "media")):
+                        rel = str(d.get(key) or "")
+                        if not rel:
+                            continue
+                        p = (PRELOAD_DIR / rel).resolve()
+                        if preload_root not in p.parents or not p.is_file() or p.stat().st_size < 1024:
+                            ok = False
+                            break
+                        if dest == "norm":
+                            norm_ts = str(p)
+                        else:
+                            media_path = str(p)
+                    if not ok or (not norm_ts and not media_path):
+                        continue
+                    try:
+                        baked_sync = float(d.get("audio_sync_seconds", 0.0) or 0.0)
+                        baked_loud = float(d.get("loudness_offset_db", 0.0) or 0.0)
+                    except Exception:
+                        continue
+                    # Nur wiederherstellen, wenn Tonversatz/Lautstärke noch zu norm.ts passen.
+                    if norm_ts and (abs(baked_sync - cur_sync) > 0.005 or abs(baked_loud - cur_loud) > 0.005):
+                        continue
+                    resolved = None
+                    rd = d.get("resolved")
+                    if isinstance(rd, dict) and rd.get("mode") and rd.get("url"):
+                        resolved = ResolvedStream(
+                            mode=str(rd.get("mode")), url=str(rd.get("url")),
+                            headers={str(k): str(v) for k, v in dict(rd.get("headers") or {}).items()},
+                            format=str(rd.get("format") or ""),
+                            impersonate=bool(rd.get("impersonate")),
+                            label=str(rd.get("label") or ""),
+                            referer=str(rd.get("referer") or ""),
+                        )
+                    src_path = Path(norm_ts or media_path)
+                    entry = PreloadEntry(
+                        item=item, site_id=sid, state="ready", detail="Bereit", pct=100,
+                        media_dir=str(src_path.parent), media_path=media_path, norm_ts=norm_ts,
+                        loudness_gain_db=float(d.get("loudness_gain_db", 0.0) or 0.0),
+                        audio_sync_seconds=baked_sync, loudness_offset_db=baked_loud,
+                        size=int(d.get("size") or 0), resolved=resolved,
+                    )
+                    entry.done_event.set()
+                    self.entries[item.uid] = entry
+                    q.append(entry)
+                    with contextlib.suppress(Exception):
+                        self.scheduler.register_restored(item)
+                    restored += 1
+                except Exception:
+                    log.debug("Vorrats-Eintrag beim Wiederherstellen übersprungen", exc_info=True)
+        return restored
 
     def _limit(self) -> int:
         s = self.store.settings
@@ -3891,6 +4135,8 @@ class PreloadManager:
                 raise
             except Exception:
                 log.exception("Preload-Planer-Fehler")
+            with contextlib.suppress(Exception):
+                self.save_manifest()
             assert self._wake_event is not None
             self._wake_event.clear()
             with contextlib.suppress(asyncio.TimeoutError):
@@ -4116,6 +4362,24 @@ class PreloadManager:
                 entry.state = "waiting"
                 entry.detail = "Wartet …"
                 entry.task = None
+        # Das nächste fällige Video (vom Worker reserviert) darf einen laufenden
+        # Hintergrund-Download verdrängen, damit es nicht dahinter warten muss.
+        reserved_waiting = [
+            e for e in self.entries.values()
+            if e.in_use and not e.claimed and e.state == "waiting"
+        ]
+        if reserved_waiting:
+            for entry in list(self.entries.values()):
+                if (entry.state == "preparing" and not entry.processing and not entry.claimed
+                        and not entry.in_use and entry.task is not None and not entry.task.done()):
+                    log.info(
+                        "[preload] Nächstes fälliges Video wartet – verdränge Hintergrund-Download: %s",
+                        entry.item.title[:60],
+                    )
+                    with contextlib.suppress(Exception):
+                        self.scheduler.requeue_unplayed(entry.item)
+                    self._abort_entry(entry, release=False)
+                    break
         # Downloads one-by-one in Playlist-/Rotationsreihenfolge: global läuft höchstens
         # ein aktiver Download gleichzeitig. Sobald dieser fertig geladen ist und nur
         # noch bearbeitet wird (processing), startet bereits der nächste Download –
@@ -4293,13 +4557,14 @@ class PreloadManager:
             norm_ts = ""
             loudness_gain = 0.0
             sync_seconds = 0.0
+            loud_offset = 0.0
             if vcodec in ("h264", "hevc") and not entry.stop_event.is_set():
                 try:
                     entry.detail = "Bereite Wiedergabe vor …"
                     entry.pct = None
+                    loud_offset = get_loudness_offset_db(self.store.settings)
                     loudness_gain = await loudness_gain_db(
-                        f"preload:{slug}", media_path, item.title[:50],
-                        get_loudness_offset_db(self.store.settings),
+                        f"preload:{slug}", media_path, item.title[:50], loud_offset,
                     )
                     if entry.stop_event.is_set():
                         raise PublisherStopped("gestoppt")
@@ -4367,6 +4632,7 @@ class PreloadManager:
             if norm_ts:
                 entry.norm_ts = norm_ts
                 entry.audio_sync_seconds = sync_seconds
+                entry.loudness_offset_db = loud_offset
                 entry.media_path = ""
                 entry.size = Path(norm_ts).stat().st_size
             else:

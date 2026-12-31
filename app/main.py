@@ -83,7 +83,7 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.48"
+APP_VERSION = "1.45.49"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -441,7 +441,10 @@ async def lifespan(app: FastAPI):
     store.settings["rtsp_port"] = RTSP_PORT_ENV
     scheduler = PlaylistManager(store)
     scheduler.ensure_loaded()
-    mtx = MediaMTX(CONFIG_DIR / "mediamtx.yml")
+    mtx = MediaMTX(
+        CONFIG_DIR / "mediamtx.yml",
+        hls_low_latency=bool(store.settings.get("hls_low_latency", False)),
+    )
     await mtx.start()
     manager = WorkerManager(store, scheduler, mtx)
     app.state.store = store
@@ -564,7 +567,9 @@ async def hls_proxy(path: str, request: Request) -> Response:
         try:
             raw = await upstream.aread()
             text = raw.decode("utf-8", "replace")
-            data = _add_hls_start_tag(text).encode("utf-8")
+            # LL-HLS-Playlists nicht mit klassischem EXT-X-START verbiegen.
+            low_lat = bool(getattr(getattr(app.state, "store", None), "settings", {}).get("hls_low_latency", False))
+            data = raw if low_lat else _add_hls_start_tag(text).encode("utf-8")
         finally:
             with contextlib.suppress(Exception):
                 await upstream.aclose()
