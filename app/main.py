@@ -83,7 +83,7 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.47"
+APP_VERSION = "1.45.48"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -502,7 +502,8 @@ def _add_hls_start_tag(text: str) -> str:
             # sein. Plus 3 s Reserve, höchstens 60 % des Playlist-Fensters.
             longest = max(max(durations), 0.1)
             total = sum(durations)
-            target = min(longest + 3.0, max(0.5, total * 0.6))
+            # Nie vor den Playlist-Anfang springen: höchstens bis kurz vor Segment 1.
+            target = min(longest + 3.0, max(0.5, total - 0.5))
             value = f"-{target:.1f}"
         else:
             value = "-2.0"
