@@ -141,6 +141,8 @@
       cycle_no_active: 'Keine aktive Seite – im Mix werden nur aktivierte Seiten verwendet.',
       cycle_chip_current: 'Aktuelle Seite',
       cycle_chip_switch: 'Zu „{name}“ wechseln – Stream bleibt verbunden, Seite wird vorgeladen',
+      rotation_next_site: 'Nächste Seite: {site}',
+      rotation_chip_next: 'Nächste',
       toast_switch_site: 'Wechsle zu „{name}“ – Stream bleibt verbunden.',
       cycle_page: 'Seite {idx}/{total}: {name} · {v}/{limit} Videos',
       cycle_switch_after: ' · Wechsel nach diesem Video',
@@ -427,6 +429,8 @@
       cycle_no_active: 'No active site – only enabled sites are used in the mix.',
       cycle_chip_current: 'Current site',
       cycle_chip_switch: 'Switch to “{name}” – stream stays connected, site is preloaded',
+      rotation_next_site: 'Next site: {site}',
+      rotation_chip_next: 'Next',
       toast_switch_site: 'Switching to “{name}” – stream stays connected.',
       cycle_page: 'Site {idx}/{total}: {name} · {v}/{limit} videos',
       cycle_switch_after: ' · switch after this video',
@@ -1205,10 +1209,23 @@
     const lockedId = lockedSiteId;
     const lockedName = mt.locked_site_name || '';
     const curSiteId = (cur && cur.site_id) || cyc.current_site_id || '';
+    const nextSiteId = (!lockedId && mt.running !== false && cyc.next_site_id && cyc.next_site_id !== curSiteId)
+      ? cyc.next_site_id : '';
+    const nextSiteName = cyc.next_site_name || '';
     if (rotStateEl) {
       rotStateEl.textContent = lockedId
         ? t('rotation_state_locked', { site: lockedName || '–' })
         : t(rotRandom ? 'rotation_state_random' : 'rotation_state_order');
+    }
+    const rotNextEl = $('#mix-rotation-next');
+    if (rotNextEl) {
+      if (nextSiteId) {
+        rotNextEl.textContent = t('rotation_next_site', { site: nextSiteName || nextSiteId });
+        rotNextEl.hidden = false;
+      } else {
+        rotNextEl.textContent = '';
+        rotNextEl.hidden = true;
+      }
     }
     if (lockHint) {
       lockHint.textContent = lockedId
@@ -1220,10 +1237,12 @@
       sitesEl.innerHTML = allSites.map((site) => {
         const active = lockedId && site.id === lockedId;
         const current = !lockedId && curSiteId && site.id === curSiteId;
+        const next = !lockedId && nextSiteId && site.id === nextSiteId;
         const tip = active
           ? t('rotation_click_release', { site: site.name })
           : t('rotation_click_lock', { site: site.name });
-        return `<button type="button" class="lock-site-chip${active ? ' active' : ''}${current ? ' current' : ''}" data-lock-site="${esc(site.id)}" ${site.enabled === false ? 'disabled' : ''} aria-pressed="${active ? 'true' : 'false'}" title="${esc(tip)}">${esc(site.name)}</button>`;
+        const nextMark = next ? `<span class="chip-next-mark">${esc(t('rotation_chip_next'))}</span>` : '';
+        return `<button type="button" class="lock-site-chip${active ? ' active' : ''}${current ? ' current' : ''}${next ? ' next' : ''}" data-lock-site="${esc(site.id)}" ${site.enabled === false ? 'disabled' : ''} aria-pressed="${active ? 'true' : 'false'}" title="${esc(tip)}">${esc(site.name)}${nextMark}</button>`;
       }).join('');
     }
 

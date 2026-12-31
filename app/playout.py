@@ -2631,11 +2631,21 @@ class StreamWorker:
         return None
 
     def _update_cycle(self, by_id: dict[str, dict[str, Any]], order: list[str], site: dict[str, Any], limit: int) -> None:
+        next_site_id = site["id"]
+        next_site_name = site.get("name", "")
+        locked = self.manager.mix_locked_site_id() if self.manager is not None else None
+        if not locked and self.manager is not None and len(order) > 1:
+            nid = self.manager.next_rotation_site(order, site["id"])
+            if nid in by_id:
+                next_site_id = nid
+                next_site_name = by_id[nid].get("name", nid)
         self.state["cycle"] = {
             "order": order,
             "sites": [{"id": i, "name": by_id[i].get("name", i)} for i in order],
             "current_site_id": site["id"],
             "current_site_name": site.get("name", ""),
+            "next_site_id": next_site_id,
+            "next_site_name": next_site_name,
             "videos_on_site": self.mix_videos_on_site,
             "limit": limit,
         }
