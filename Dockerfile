@@ -12,7 +12,8 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     CONFIG_DIR=/config \
     RTSP_PORT=8554 \
-    WEBUI_PORT=8080
+    WEBUI_PORT=8080 \
+    TZ=Europe/Berlin
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

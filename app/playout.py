@@ -1748,7 +1748,10 @@ class StreamWorker:
                         total_size = os.path.getsize(path)
                 started = time.monotonic()
                 sent = 0
-                read_size = 8192 if pace_duration > 0 and total_size > 0 else 65536
+                # Immer Vielfache von 188 Byte (MPEG-TS-Paketgröße), damit ein
+                # Abbruch beim Umschalten nie mitten in einem TS-Paket endet
+                # (sonst AAC-Decode-Fehler/DTS-Sprünge im Publisher).
+                read_size = (188 * 44) if pace_duration > 0 and total_size > 0 else (188 * 348)
                 while True:
                     if self.stop_event.is_set():
                         return False

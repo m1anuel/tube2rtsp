@@ -37,4 +37,5 @@
   <Config Name="MQTT_DISCOVERY_PREFIX" Target="MQTT_DISCOVERY_PREFIX" Default="homeassistant" Mode="" Description="Home-Assistant-Discovery-Präfix (Standard homeassistant)." Type="Variable" Display="advanced" Required="false" Mask="false">homeassistant</Config>
   <Config Name="MQTT_TLS" Target="MQTT_TLS" Default="0" Mode="" Description="MQTT über TLS verbinden (1 = an, 0 = aus)." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
   <Config Name="MQTT_PUBLIC_BASE_URL" Target="MQTT_PUBLIC_BASE_URL" Default="" Mode="" Description="Basis-URL des tube2rtsp-WebUI, die Home Assistant erreicht (z. B. http://192.168.1.13:8080) – für das Vorschaubild (entity_picture) der MQTT-Sensoren." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="TZ" Target="TZ" Default="Europe/Berlin" Mode="" Description="Zeitzone für Logs/Zeitstempel im Container (z. B. Europe/Berlin)." Type="Variable" Display="advanced" Required="false" Mask="false">Europe/Berlin</Config>
 </Container>
