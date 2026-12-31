@@ -51,6 +51,17 @@ PRELOAD_MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
 SLATE_DURATION = 1.8
 GAP = 0.25
 
+# Short-GOP-Modus für HLS: Quellen liefern oft nur alle 8–10 s einen Keyframe,
+# wodurch HLS-Segmente entsprechend lang werden. Optional werden solche Videos
+# beim Vorbereiten auf H.264 mit erzwungenen Keyframes alle 2 s umkodiert.
+SHORT_GOP_TRIGGER_SECONDS = 4.0
+SHORT_GOP_INTERVAL_SECONDS = 2.0
+SHORT_GOP_SAMPLE_SECONDS = 60.0
+# Teil-Downloads verdrängter Hintergrund-Downloads bleiben zum Fortsetzen liegen.
+PARTIAL_MARKER = ".partial"
+PARTIAL_TTL_SECONDS = 24 * 3600
+PARTIAL_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
+
 
 def thumb_path(uid: str) -> Path:
     """Dateipfad des Mini-Vorschaubilds für eine Video-UID."""
@@ -651,6 +662,83 @@ def _download_aborted(obj: Any) -> bool:
         return True
     ev = getattr(obj, "_prepare_cancel", None)
     return bool(ev is not None and ev.is_set())
+
+
+async def detect_gop_seconds(path: str | Path, sample_seconds: float = SHORT_GOP_SAMPLE_SECONDS) -> float | None:
+    """Größter Keyframe-Abstand (Sekunden) in den ersten sample_seconds des Videos.
+
+    Liest nur Paket-Header (kein Dekodieren), daher auch bei großen Dateien schnell.
+    None = nicht ermittelbar (ffprobe-Fehler/keine Keyframes gefunden).
+    """
+    cmd = [
+        FFPROBE, "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0",
+        "-read_intervals", f"%+{max(5, int(sample_seconds))}", str(path),
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=45.0)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(BaseException):
+                await proc.wait()
+            return None
+    except asyncio.CancelledError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(BaseException):
+            await proc.wait()
+        raise
+    if proc.returncode != 0:
+        return None
+    keys: list[float] = []
+    for line in out.decode("utf-8", "replace").splitlines():
+        parts = line.strip().split(",")
+        if len(parts) < 2 or "K" not in parts[1]:
+            continue
+        try:
+            keys.append(float(parts[0]))
+        except Exception:
+            continue
+    if not keys:
+        return None
+    if len(keys) == 1:
+        # Im gesamten Probenfenster nur ein Keyframe → sehr langer GOP (oder kurzes Video).
+        return float(sample_seconds)
+    diffs = [b - a for a, b in zip(keys, keys[1:]) if b > a]
+    if not diffs:
+        return None
+    return max(diffs)
+
+
+def transcode_video_args(crf: str = "23", short_gop: bool = False) -> list[str]:
+    """ffmpeg-Argumente für H.264-Neukodierung (CPU, libx264 veryfast)."""
+    args = [
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
+        "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-profile:v", "high",
+    ]
+    if short_gop:
+        args += [
+            "-tune", "zerolatency",
+            "-force_key_frames", f"expr:gte(t,n_forced*{SHORT_GOP_INTERVAL_SECONDS:g})",
+        ]
+    return args
+
+
+def _resume_meta_path(out_path: Path) -> Path:
+    return out_path.parent / (out_path.name + ".resume.json")
+
+
+def _is_partial_preload_dir(path: Path) -> bool:
+    try:
+        return path.is_dir() and (path / PARTIAL_MARKER).is_file()
+    except OSError:
+        return False
 
 
 # ============================================================================ MediaMTX
@@ -2977,6 +3065,7 @@ class StreamWorker:
 
         Große Dateien werden – wenn der Server Range-Requests unterstützt – in mehreren
         Teilen parallel geladen; manche CDNs drosseln die Geschwindigkeit pro Verbindung.
+        Bereits geladene Teile eines verdrängten Downloads werden per Range fortgesetzt.
         """
         import time as _time
 
@@ -2985,6 +3074,7 @@ class StreamWorker:
         headers = dict(resolved.headers or {})
         headers.setdefault("User-Agent", adapters.USER_AGENT)
         headers.setdefault("Accept", "*/*")
+        meta_path = _resume_meta_path(out_path)
 
         # Range-Unterstützung und Gesamtgröße ermitteln
         total = 0
@@ -3010,6 +3100,16 @@ class StreamWorker:
         except Exception as exc:
             log.debug("[%s] Range-Probe fehlgeschlagen: %s", self.name, exc)
 
+        # Falls die Probe scheitert, aber ein Parallel-Teil-Download existiert:
+        # dessen bekannte Gesamtgröße zum Fortsetzen nutzen.
+        if not total:
+            meta = read_json(meta_path, None)
+            if isinstance(meta, dict) and meta.get("mode") == "parallel":
+                try:
+                    total = int(meta.get("total") or 0)
+                except Exception:
+                    total = 0
+
         if total >= self.PARALLEL_MIN_BYTES:
             try:
                 self._download_parallel(item, resolved, headers, out_path, total, unlimited=unlimited)
@@ -3029,6 +3129,47 @@ class StreamWorker:
                 for p in out_path.parent.glob(out_path.name + ".part*"):
                     with contextlib.suppress(FileNotFoundError):
                         p.unlink()
+                with contextlib.suppress(FileNotFoundError):
+                    meta_path.unlink()
+
+        # Einzelverbindung mit Resume: vorhandene Teil-Datei per Range fortsetzen.
+        meta = read_json(meta_path, None)
+        existing = out_path.stat().st_size if out_path.is_file() else 0
+        if isinstance(meta, dict) and meta.get("mode") == "single":
+            try:
+                meta_total = int(meta.get("total") or 0)
+            except Exception:
+                meta_total = 0
+            if total and meta_total and meta_total != total:
+                # Andere Datei/Quelle als beim Abbruch → neu beginnen.
+                existing = 0
+                with contextlib.suppress(FileNotFoundError):
+                    out_path.unlink()
+        elif existing > 0 and total and existing > total:
+            existing = 0
+            with contextlib.suppress(FileNotFoundError):
+                out_path.unlink()
+        if total and existing > total:
+            existing = 0
+            with contextlib.suppress(FileNotFoundError):
+                out_path.unlink()
+        if total and existing == total and existing >= 1024:
+            with contextlib.suppress(Exception):
+                meta_path.unlink()
+            self._progress(item, f"Geladen ({human_bytes(existing)})", existing, total)
+            return
+        try:
+            atomic_write_json(meta_path, {
+                "version": 1, "mode": "single", "total": total, "name": out_path.name,
+            })
+        except Exception:
+            pass
+        if existing > 0:
+            log.info(
+                "[%s] Setze Download fort: %s%s",
+                self.name, human_bytes(existing),
+                f" / {human_bytes(total)}" if total else "",
+            )
 
         last_exc: Exception | None = None
         for attempt in range(2):
@@ -3037,19 +3178,49 @@ class StreamWorker:
             session = None
             resp = None
             try:
+                have = out_path.stat().st_size if out_path.is_file() else 0
+                if total and have > total:
+                    have = 0
+                    with contextlib.suppress(FileNotFoundError):
+                        out_path.unlink()
+                if total and have == total and have >= 1024:
+                    with contextlib.suppress(FileNotFoundError):
+                        meta_path.unlink()
+                    self._progress(item, f"Geladen ({human_bytes(have)})", have, total)
+                    return
+                req_headers = dict(headers)
+                if have > 0:
+                    req_headers["Range"] = f"bytes={have}-"
                 session = curl_requests.Session(impersonate="chrome")
                 resp = session.get(
-                    resolved.url, headers=headers, stream=True, timeout=45, allow_redirects=True,
+                    resolved.url, headers=req_headers, stream=True, timeout=45, allow_redirects=True,
                 )
+                if resp.status_code == 416 and total and have >= total:
+                    with contextlib.suppress(FileNotFoundError):
+                        meta_path.unlink()
+                    self._progress(item, f"Geladen ({human_bytes(have)})", have, total)
+                    return
                 if resp.status_code >= 400:
                     raise RuntimeError(f"Download HTTP {resp.status_code}")
                 ctype = (resp.headers.get("content-type") or "").lower()
                 if "text/html" in ctype:
                     raise RuntimeError("Download lieferte HTML statt Video (evtl. Cloudflare/Token abgelaufen)")
-                total = int(resp.headers.get("content-length") or 0)
-                done = 0
+                if resp.status_code == 206 and have > 0:
+                    done = have
+                    mode = "ab"
+                    if not total:
+                        cr = resp.headers.get("content-range") or ""
+                        m = re.search(r"/(\d+)\s*$", cr)
+                        if m:
+                            total = int(m.group(1))
+                else:
+                    # Server ignoriert Range (200) oder es gibt noch keine Teildatei → neu schreiben.
+                    have = 0
+                    done = 0
+                    mode = "wb"
+                    total = int(resp.headers.get("content-length") or 0) or total
                 last_update = 0.0
-                with open(out_path, "wb") as fh:
+                with open(out_path, mode) as fh:
                     for chunk in resp.iter_content(CHUNK):
                         if _download_aborted(self):
                             raise PublisherStopped("gestoppt")
@@ -3070,14 +3241,15 @@ class StreamWorker:
                     raise RuntimeError(f"Download unvollständig ({done}/{total} Bytes)")
                 if done < 1024:
                     raise RuntimeError("Download zu klein")
+                with contextlib.suppress(FileNotFoundError):
+                    meta_path.unlink()
                 self._progress(item, f"Geladen ({human_bytes(done)})", done, total or done)
                 return
             except PublisherStopped:
                 raise
             except Exception as exc:
                 last_exc = exc
-                with contextlib.suppress(FileNotFoundError):
-                    out_path.unlink()
+                # Teil-Datei nicht löschen: der nächste Versuch setzt per Range fort.
                 if attempt == 0 and not _download_aborted(self):
                     _time.sleep(1.0)
             finally:
@@ -3093,7 +3265,11 @@ class StreamWorker:
         self, item: VideoItem, resolved: ResolvedStream, headers: dict[str, str],
         out_path: Path, total: int, unlimited: Any = False,
     ) -> None:
-        """Datei in mehreren Range-Teilen parallel laden und zusammenfügen."""
+        """Datei in mehreren Range-Teilen parallel laden und zusammenfügen.
+
+        Vorhandene Teil-Dateien werden erkannt und per Range ab der bereits
+        geschriebenen Position fortgesetzt (Resume nach Verdrängung/Neustart).
+        """
         import threading
         import time as _time
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -3104,13 +3280,51 @@ class StreamWorker:
         chunk = (total + n_parts - 1) // n_parts
         parts = [(i, i * chunk, min(total - 1, (i + 1) * chunk - 1)) for i in range(n_parts) if i * chunk < total]
         workers = min(self.PARALLEL_WORKERS, len(parts))
+        meta_path = _resume_meta_path(out_path)
+        meta = read_json(meta_path, None)
+        layout_ok = (
+            isinstance(meta, dict)
+            and meta.get("mode") == "parallel"
+            and int(meta.get("total") or 0) == total
+            and int(meta.get("chunk") or 0) == chunk
+            and int(meta.get("parts") or 0) == len(parts)
+            and str(meta.get("name") or "") == out_path.name
+        )
+        if not layout_ok:
+            for p in out_path.parent.glob(out_path.name + ".part*"):
+                with contextlib.suppress(FileNotFoundError):
+                    p.unlink()
+            with contextlib.suppress(FileNotFoundError):
+                out_path.unlink()
+            try:
+                atomic_write_json(meta_path, {
+                    "version": 1, "mode": "parallel", "total": total,
+                    "chunk": chunk, "parts": len(parts), "name": out_path.name,
+                })
+            except Exception:
+                pass
+
+        existing_bytes: dict[int, int] = {}
+        initial_done = 0
+        for idx, start, end in parts:
+            part_path = out_path.parent / f"{out_path.name}.part{idx:02d}"
+            want = end - start + 1
+            have = part_path.stat().st_size if part_path.is_file() else 0
+            if have > want:
+                with contextlib.suppress(FileNotFoundError):
+                    part_path.unlink()
+                have = 0
+            existing_bytes[idx] = have
+            initial_done += have
+
         log.info(
-            "[%s] Paralleler Download: %s in %d Teilen (%d Verbindungen)",
+            "[%s] Paralleler Download: %s in %d Teilen (%d Verbindungen)%s",
             self.name, human_bytes(total), len(parts), workers,
+            f" – setze fort ({human_bytes(initial_done)} vorhanden)" if initial_done else "",
         )
         abort = threading.Event()
         done_lock = threading.Lock()
-        state = {"done": 0, "last": 0.0}
+        state = {"done": initial_done, "last": 0.0}
 
         def _fetch_part(idx: int, start: int, end: int) -> Path:
             part_path = out_path.parent / f"{out_path.name}.part{idx:02d}"
@@ -3121,18 +3335,24 @@ class StreamWorker:
                     raise PublisherStopped("gestoppt")
                 if abort.is_set():
                     raise RuntimeError("Download abgebrochen")
+                have = part_path.stat().st_size if part_path.is_file() else 0
+                if have > want:
+                    with contextlib.suppress(FileNotFoundError):
+                        part_path.unlink()
+                    have = 0
+                if have == want:
+                    return part_path
                 sess = None
                 resp = None
-                written = 0
+                written = have
                 try:
                     sess = curl_requests.Session(impersonate="chrome")
                     hs = dict(headers)
-                    hs["Range"] = f"bytes={start}-{end}"
+                    hs["Range"] = f"bytes={start + have}-{end}"
                     resp = sess.get(resolved.url, headers=hs, stream=True, timeout=45, allow_redirects=True)
                     if resp.status_code != 206:
                         raise RuntimeError(f"Teil {idx}: HTTP {resp.status_code} (206 erwartet)")
-                    written = 0
-                    with open(part_path, "wb") as fh:
+                    with open(part_path, "ab" if have else "wb") as fh:
                         for c in resp.iter_content(CHUNK):
                             if _download_aborted(self):
                                 raise PublisherStopped("gestoppt")
@@ -3160,11 +3380,7 @@ class StreamWorker:
                     raise
                 except Exception as exc:
                     last_exc = exc
-                    if written:
-                        with done_lock:
-                            state["done"] = max(0, state["done"] - written)
-                    with contextlib.suppress(FileNotFoundError):
-                        part_path.unlink()
+                    # Bereits geschriebene Bytes behalten; nächster Versuch setzt per Range fort.
                     if attempt == 0 and not _download_aborted(self) and not abort.is_set():
                         _time.sleep(0.8)
                 finally:
@@ -3224,7 +3440,11 @@ class StreamWorker:
                     part_path.unlink()
         got = out_path.stat().st_size
         if got != total:
+            with contextlib.suppress(FileNotFoundError):
+                out_path.unlink()
             raise RuntimeError(f"Zusammengesetzte Datei unvollständig ({got}/{total} Bytes)")
+        with contextlib.suppress(FileNotFoundError):
+            meta_path.unlink()
 
     async def _download_hls(
         self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any = False,
@@ -3324,6 +3544,22 @@ class StreamWorker:
         lock = threading.Lock()
         state = {"done": 0, "bytes": 0, "last": 0.0}
         log.debug("[%s] HLS: %d Segmente von %s", self.name, total, resolved.url[:100])
+        # Resume: bereits vollständig geladene Segmente (aus einem verdrängten Lauf)
+        # wiederverwenden, sofern die Playlist dieselbe Segmentzahl hat.
+        hls_meta = dl_dir / "hls.resume.json"
+        hmeta = read_json(hls_meta, None)
+        if (not isinstance(hmeta, dict) or int(hmeta.get("total") or 0) != total
+                or str(hmeta.get("name") or "") != out_path.name):
+            for pat in ("hls-seg-*.ts", "hls-seg-*.ts.tmp"):
+                for p in dl_dir.glob(pat):
+                    with contextlib.suppress(FileNotFoundError):
+                        p.unlink()
+            with contextlib.suppress(FileNotFoundError):
+                out_path.unlink()
+            with contextlib.suppress(Exception):
+                atomic_write_json(hls_meta, {
+                    "version": 1, "total": total, "name": out_path.name,
+                })
 
         # Eine curl-Session pro Worker-Thread wiederverwenden (Keep-Alive/HTTP2):
         # vermeidet DNS-Auflösung + TLS-Handshake pro Segment und ist deutlich schneller.
@@ -3367,16 +3603,20 @@ class StreamWorker:
 
         def fetch_seg(idx: int, url: str) -> tuple[int, Path]:
             part_path = dl_dir / f"hls-seg-{idx:05d}.ts"
+            tmp_path = dl_dir / f"hls-seg-{idx:05d}.ts.tmp"
+            if part_path.is_file() and part_path.stat().st_size >= 100:
+                return idx, part_path
             last_exc: Exception | None = None
             for attempt in range(6):
                 if abort.is_set() or _download_aborted(self):
                     raise PublisherStopped("gestoppt")
                 sess = get_session()
                 try:
-                    with open(part_path, "wb") as fh:
+                    with open(tmp_path, "wb") as fh:
                         got = write_stream(sess, url, fh)
                     if got < 100:
                         raise RuntimeError("Segment leer")
+                    os.replace(tmp_path, part_path)
                     with lock:
                         state["done"] += 1
                         state["bytes"] += got
@@ -3391,7 +3631,7 @@ class StreamWorker:
                 except Exception as exc:
                     last_exc = exc
                     with contextlib.suppress(FileNotFoundError):
-                        part_path.unlink()
+                        tmp_path.unlink()
                     old_sess = getattr(thread_local, "sess", None)
                     if old_sess is not None:
                         thread_local.sess = None
@@ -3435,6 +3675,8 @@ class StreamWorker:
         size = out_path.stat().st_size
         if size < 1024:
             raise RuntimeError("HLS-Download zu klein")
+        with contextlib.suppress(FileNotFoundError):
+            hls_meta.unlink()
         self._progress(item, f"Geladen ({human_bytes(size)})", size, size)
         return out_path
 
@@ -3581,11 +3823,22 @@ class StreamWorker:
             )
         copy_video = vcodec in ("h264", "hevc")
         reencoded = False
+        short_gop = False
         if not copy_video:
             if not self.store.settings.get("reencode_fallback", True):
                 raise RuntimeError(f"Nicht unterstützter Video-Codec: {vcodec or 'unbekannt'}")
             log.info("[%s] Codec %s wird für dieses Video zu H.264 gewandelt", self.name, vcodec or "?")
             reencoded = True
+            short_gop = bool(self.store.settings.get("short_gop_hls", False))
+        elif self.store.settings.get("short_gop_hls", False):
+            gop = await detect_gop_seconds(media_path)
+            if gop is not None and gop > SHORT_GOP_TRIGGER_SECONDS:
+                short_gop = True
+                reencoded = True
+                log.info(
+                    "[%s] Short-GOP: Keyframe-Abstand %.1f s → H.264 mit %gs-Keyframes: %s",
+                    self.name, gop, SHORT_GOP_INTERVAL_SECONDS, item.title[:60],
+                )
         seg_dir = self.cache_dir / "seg"
         seg_dir.mkdir(parents=True, exist_ok=True)
         # Jedes Segment braucht eine eigene Datei: der Producer remuxt oft schon das
@@ -3617,13 +3870,10 @@ class StreamWorker:
                 "-i", str(media_path),
                 "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
             ]
-            if copy_video:
+            if copy_video and not short_gop:
                 cmd += ["-c:v", "copy"]
             else:
-                cmd += [
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-                    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-profile:v", "high",
-                ]
+                cmd += transcode_video_args("20" if short_gop else "23", short_gop=short_gop)
             if astreams:
                 cmd += [
                     "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-ar", "48000", "-ac", "2",
@@ -3640,7 +3890,9 @@ class StreamWorker:
             )
             try:
                 try:
-                    _, err = await asyncio.wait_for(proc.communicate(), timeout=900.0)
+                    _, err = await asyncio.wait_for(
+                        proc.communicate(), timeout=1800.0 if reencoded else 900.0,
+                    )
                 except asyncio.TimeoutError:
                     with contextlib.suppress(ProcessLookupError):
                         proc.kill()
@@ -3689,6 +3941,7 @@ class StreamWorker:
                 "loudness_gain_db": loudness_gain_db,
                 "audio_sync_seconds": sync_seconds,
                 "reencoded": reencoded,
+                "short_gop": short_gop,
                 "label": resolved.label,
                 "size": seg_path.stat().st_size,
                 "offset": round(offset, 2),
@@ -3698,7 +3951,8 @@ class StreamWorker:
             log.info(
                 "[%s] Bereit: %s – %s (%s, %sx%s, %s%s)",
                 self.name, item.site_name, item.title[:70], fmt_duration(duration),
-                width or "?", height or "?", vcodec or "?", " → H.264" if reencoded else "",
+                width or "?", height or "?", vcodec or "?",
+                " → H.264/2s-Keyframes" if short_gop else (" → H.264" if reencoded else ""),
             )
             return Segment(uid=item.uid, info=info, ts_path=str(seg_path), duration=float(duration), next_offset=end)
         finally:
@@ -3803,6 +4057,8 @@ class PreloadEntry:
     loudness_gain_db: float = 0.0
     audio_sync_seconds: float = 0.0   # im norm.ts bereits eingebackener Tonversatz
     loudness_offset_db: float = 0.0   # im norm.ts eingebackener Lautstärke-Offset
+    short_gop: bool = False           # Video für kurze HLS-Segmente neu kodiert (H.264/2s-Keyframes)
+    short_gop_hls: bool = False       # Short-GOP-Einstellung war beim Vorbereiten aktiv
     size: int = 0
     error: str = ""
     resolved: ResolvedStream | None = None
@@ -3810,6 +4066,7 @@ class PreloadEntry:
     claimed: bool = False             # von einem Worker übernommen (Datei nicht abbrechen)
     in_use: bool = False              # von einem Worker ausgewählt/abgeholt (nicht abbrechen)
     processing: bool = False          # Download abgeschlossen, Prüfung/Normalisierung läuft
+    preserve_files: bool = False      # Teil-Download bei Abbruch behalten (Resume)
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
     done_event: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
@@ -3850,15 +4107,11 @@ class PreloadManager:
             log.exception("Vorrats-Manifest konnte nicht geladen werden")
             restored = 0
         if restored <= 0:
-            # Kein gültiges Manifest → wie bisher frisch mit leerem Vorrat starten.
-            for child in list(PRELOAD_DIR.iterdir()):
-                if child.is_dir():
-                    shutil.rmtree(child, ignore_errors=True)
-                else:
-                    with contextlib.suppress(OSError):
-                        child.unlink()
+            # Kein gültiges Manifest → leeren Vorrat starten, aber Teil-Downloads
+            # (Resume) im Rahmen der Aufräumregeln behalten.
             with contextlib.suppress(OSError):
                 PRELOAD_MANIFEST.unlink()
+            self._cleanup_unreferenced_preload_dirs()
         else:
             self._cleanup_unreferenced_preload_dirs()
             log.info("Vorrat aus letztem Lauf wiederhergestellt: %d fertige Videos", restored)
@@ -3893,11 +4146,67 @@ class PreloadManager:
         self.kick()
 
     # ------------------------------------------------------------------ Vorrat über Neustarts
+    @staticmethod
+    def _partial_dir_stats(path: Path) -> tuple[int, float]:
+        """(Größe in Bytes, jüngste mtime) eines Teil-Download-Ordners."""
+        total = 0
+        newest = 0.0
+        try:
+            for f in path.rglob("*"):
+                if f.is_file():
+                    try:
+                        st = f.stat()
+                    except OSError:
+                        continue
+                    total += st.st_size
+                    if st.st_mtime > newest:
+                        newest = st.st_mtime
+        except OSError:
+            pass
+        return total, newest
+
+    def _prune_partial_downloads(self, keep_dirs: set[Path]) -> None:
+        """Alte/zu viele Teil-Downloads verwerfen; Budget und TTL begrenzen."""
+        if not PRELOAD_DIR.is_dir():
+            return
+        now = time.time()
+        partials: list[tuple[float, int, Path]] = []
+        try:
+            site_dirs = [d for d in PRELOAD_DIR.iterdir() if d.is_dir()]
+        except OSError:
+            return
+        for site_dir in site_dirs:
+            try:
+                subdirs = [d for d in site_dir.iterdir() if d.is_dir()]
+            except OSError:
+                continue
+            for sub in subdirs:
+                try:
+                    resolved = sub.resolve()
+                except OSError:
+                    continue
+                if resolved in keep_dirs:
+                    continue
+                if not _is_partial_preload_dir(sub):
+                    continue
+                size, mtime = self._partial_dir_stats(sub)
+                if mtime <= 0 or now - mtime > PARTIAL_TTL_SECONDS:
+                    shutil.rmtree(sub, ignore_errors=True)
+                    continue
+                partials.append((mtime, size, sub))
+        total = sum(size for _, size, _ in partials)
+        if total > PARTIAL_MAX_TOTAL_BYTES:
+            for _mtime, size, sub in sorted(partials, key=lambda x: x[0]):
+                if total <= PARTIAL_MAX_TOTAL_BYTES:
+                    break
+                shutil.rmtree(sub, ignore_errors=True)
+                total -= size
+
     def _cleanup_unreferenced_preload_dirs(self) -> None:
         keep = {
             Path(e.media_dir).resolve()
             for e in self.entries.values()
-            if e.state == "ready" and e.media_dir
+            if e.state in ("ready", "waiting", "preparing") and e.media_dir
         }
         if not PRELOAD_DIR.is_dir():
             return
@@ -3908,17 +4217,21 @@ class PreloadManager:
                 continue
             for sub in list(site_dir.iterdir()):
                 try:
-                    if sub.resolve() in keep:
-                        continue
                     if sub.is_dir():
+                        if sub.resolve() in keep or _is_partial_preload_dir(sub):
+                            continue
                         shutil.rmtree(sub, ignore_errors=True)
-                    else:
+                    elif not any(Path(k).parent == site_dir.resolve() for k in keep):
                         sub.unlink()
                 except OSError:
                     continue
-            with contextlib.suppress(OSError):
-                if not any(site_dir.iterdir()):
-                    site_dir.rmdir()
+        self._prune_partial_downloads(keep)
+        # Leere Seitenordner aufräumen
+        for site_dir in list(PRELOAD_DIR.iterdir()):
+            if site_dir.is_dir():
+                with contextlib.suppress(OSError):
+                    if not any(site_dir.iterdir()):
+                        site_dir.rmdir()
 
     def _manifest_data(self) -> dict[str, Any]:
         ready_queues: dict[str, list[dict[str, Any]]] = {}
@@ -3936,6 +4249,8 @@ class PreloadManager:
                     "loudness_gain_db": e.loudness_gain_db,
                     "audio_sync_seconds": e.audio_sync_seconds,
                     "loudness_offset_db": e.loudness_offset_db,
+                    "short_gop": bool(e.short_gop),
+                    "short_gop_hls": bool(e.short_gop_hls),
                     "size": int(e.size or 0),
                 }
                 ok = True
@@ -4001,6 +4316,7 @@ class PreloadManager:
             return 0
         cur_sync = get_audio_sync_seconds(self.store.settings)
         cur_loud = get_loudness_offset_db(self.store.settings)
+        cur_short_gop = bool(self.store.settings.get("short_gop_hls", False))
         # Rotation/Sitzungsposition wiederherstellen, wenn die Seitenliste gleich ist.
         if self.manager is not None:
             rot = raw.get("rotation") or {}
@@ -4068,6 +4384,10 @@ class PreloadManager:
                     # Nur wiederherstellen, wenn Tonversatz/Lautstärke noch zu norm.ts passen.
                     if norm_ts and (abs(baked_sync - cur_sync) > 0.005 or abs(baked_loud - cur_loud) > 0.005):
                         continue
+                    # Short-GOP nachträglich aktiviert → alte Vorbereitung ohne
+                    # kurze Keyframes nicht wiederverwenden (wird neu vorbereitet).
+                    if cur_short_gop and not bool(d.get("short_gop_hls")):
+                        continue
                     resolved = None
                     rd = d.get("resolved")
                     if isinstance(rd, dict) and rd.get("mode") and rd.get("url"):
@@ -4085,6 +4405,8 @@ class PreloadManager:
                         media_dir=str(src_path.parent), media_path=media_path, norm_ts=norm_ts,
                         loudness_gain_db=float(d.get("loudness_gain_db", 0.0) or 0.0),
                         audio_sync_seconds=baked_sync, loudness_offset_db=baked_loud,
+                        short_gop=bool(d.get("short_gop")),
+                        short_gop_hls=bool(d.get("short_gop_hls")),
                         size=int(d.get("size") or 0), resolved=resolved,
                     )
                     entry.done_event.set()
@@ -4217,7 +4539,11 @@ class PreloadManager:
             shutil.rmtree(PRELOAD_DIR / site_id / safe, ignore_errors=True)
 
     def cleanup_played(self) -> None:
-        """Schon gespielte/verwaiste Preload-Dateien entfernen, ungespielten Vorrat behalten."""
+        """Schon gespielte/verwaiste Preload-Dateien entfernen, ungespielten Vorrat behalten.
+
+        Teil-Downloads verdrängter Hintergrund-Downloads bleiben (bis TTL/Budget) zum
+        Fortsetzen liegen.
+        """
         keep_dirs: set[Path] = set()
         for entry in list(self.entries.values()):
             if entry.state not in ("waiting", "preparing", "ready"):
@@ -4225,30 +4551,42 @@ class PreloadManager:
                     self._cleanup_entry(entry, remove_from_dict=True, release=False)
                 continue
             if entry.media_dir:
-                keep_dirs.add(Path(entry.media_dir))
+                with contextlib.suppress(OSError):
+                    keep_dirs.add(Path(entry.media_dir).resolve())
         if not PRELOAD_DIR.is_dir():
             return
 
         def _is_kept(path: Path) -> bool:
-            return any(k == path or path in k.parents for k in keep_dirs)
+            try:
+                rp = path.resolve()
+            except OSError:
+                rp = path
+            return any(k == rp or rp in k.parents for k in keep_dirs)
 
         for child in list(PRELOAD_DIR.iterdir()):
             try:
-                if child.is_dir() and not _is_kept(child):
-                    shutil.rmtree(child, ignore_errors=True)
-                elif child.is_dir():
+                if child.is_dir():
                     for sub in list(child.iterdir()):
-                        if not _is_kept(sub):
-                            if sub.is_dir():
-                                shutil.rmtree(sub, ignore_errors=True)
-                            else:
-                                with contextlib.suppress(OSError):
-                                    sub.unlink()
+                        if _is_kept(sub):
+                            continue
+                        if sub.is_dir() and _is_partial_preload_dir(sub):
+                            continue
+                        if sub.is_dir():
+                            shutil.rmtree(sub, ignore_errors=True)
+                        else:
+                            with contextlib.suppress(OSError):
+                                sub.unlink()
                 elif child.is_file() and not _is_kept(child):
                     with contextlib.suppress(OSError):
                         child.unlink()
             except OSError:
                 continue
+        self._prune_partial_downloads(keep_dirs)
+        for child in list(PRELOAD_DIR.iterdir()):
+            if child.is_dir():
+                with contextlib.suppress(OSError):
+                    if not any(child.iterdir()):
+                        child.rmdir()
 
     def _total_ready_bytes(self) -> int:
         return sum(e.size for e in self.entries.values() if e.state == "ready" and not e.claimed)
@@ -4378,7 +4716,9 @@ class PreloadManager:
                     )
                     with contextlib.suppress(Exception):
                         self.scheduler.requeue_unplayed(entry.item)
-                    self._abort_entry(entry, release=False)
+                    # Teil-Download behalten: beim späteren Wiederaufnehmen wird
+                    # per Range an der bereits geladenen Stelle fortgesetzt.
+                    self._abort_entry(entry, release=False, keep_partial=True)
                     break
         # Downloads one-by-one in Playlist-/Rotationsreihenfolge: global läuft höchstens
         # ein aktiver Download gleichzeitig. Sobald dieser fertig geladen ist und nur
@@ -4511,11 +4851,17 @@ class PreloadManager:
             resolved = await adapters.resolve(site, item, self.store.settings)
             if entry.stop_event.is_set():
                 raise PublisherStopped("gestoppt")
-            shutil.rmtree(dl_dir, ignore_errors=True)
+            # Ordner nicht mehr blind löschen: evtl. vorhandene Teil-Downloads
+            # eines verdrängten Laufs werden vom Downloader fortgesetzt.
             dl_dir.mkdir(parents=True, exist_ok=True)
+            marker = dl_dir / PARTIAL_MARKER
+            with contextlib.suppress(OSError):
+                marker.touch()
             media_path = await downloader.download(item, resolved, dl_dir, unlimited=lambda: entry.unlimited)
             if entry.stop_event.is_set():
                 raise PublisherStopped("gestoppt")
+            with contextlib.suppress(OSError):
+                marker.unlink()
             # Download abgeschlossen: Ab hier läuft nur noch Prüfung/Normalisierung.
             # Der Planer darf für dieselbe Seite sofort den nächsten Download starten.
             entry.processing = True
@@ -4558,6 +4904,8 @@ class PreloadManager:
             loudness_gain = 0.0
             sync_seconds = 0.0
             loud_offset = 0.0
+            short_gop_setting = bool(self.store.settings.get("short_gop_hls", False))
+            short_gop = False
             if vcodec in ("h264", "hevc") and not entry.stop_event.is_set():
                 try:
                     entry.detail = "Bereite Wiedergabe vor …"
@@ -4568,14 +4916,31 @@ class PreloadManager:
                     )
                     if entry.stop_event.is_set():
                         raise PublisherStopped("gestoppt")
+                    # Short-GOP: nur Quellen mit langen Keyframe-Abständen werden beim
+                    # Vorladen auf H.264 mit Keyframes alle 2 s umkodiert.
+                    if short_gop_setting and not entry.stop_event.is_set():
+                        gop = await detect_gop_seconds(media_path)
+                        if gop is not None and gop > SHORT_GOP_TRIGGER_SECONDS:
+                            short_gop = True
+                            entry.detail = "Bereite Wiedergabe vor (kurze Keyframes) …"
+                            self.kick()
+                            log.info(
+                                "[preload:%s] Short-GOP: Keyframe-Abstand %.1f s → H.264 mit %gs-Keyframes: %s",
+                                slug, gop, SHORT_GOP_INTERVAL_SECONDS, item.title[:60],
+                            )
+                    if entry.stop_event.is_set():
+                        raise PublisherStopped("gestoppt")
                     norm_path = dl_dir / "norm.ts"
                     sync_seconds = get_audio_sync_seconds(self.store.settings) if astreams else 0.0
                     cmd = [
                         FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                         "-i", str(media_path),
                         "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
-                        "-c:v", "copy",
                     ]
+                    if short_gop:
+                        cmd += transcode_video_args("20", short_gop=True)
+                    else:
+                        cmd += ["-c:v", "copy"]
                     if astreams:
                         # Tonversatz direkt beim Vorladen in norm.ts einbacken: Beim
                         # Abspielen ist dann nur noch ein schneller Copy-Remux nötig.
@@ -4597,7 +4962,9 @@ class PreloadManager:
                     )
                     try:
                         try:
-                            _, err = await asyncio.wait_for(proc.communicate(), timeout=300.0)
+                            _, err = await asyncio.wait_for(
+                                proc.communicate(), timeout=1800.0 if short_gop else 300.0,
+                            )
                         except asyncio.TimeoutError:
                             with contextlib.suppress(ProcessLookupError):
                                 proc.kill()
@@ -4629,6 +4996,8 @@ class PreloadManager:
                     log.debug("[preload:%s] Vorbereitung nicht möglich: %s", slug, exc)
             entry.resolved = resolved
             entry.loudness_gain_db = loudness_gain
+            entry.short_gop = short_gop
+            entry.short_gop_hls = short_gop_setting
             if norm_ts:
                 entry.norm_ts = norm_ts
                 entry.audio_sync_seconds = sync_seconds
@@ -4642,13 +5011,17 @@ class PreloadManager:
             entry.detail = "Bereit"
             entry.state = "ready"
             log.info(
-                "[preload:%s] Vorrat bereit: %s (%s, %sx%s)",
+                "[preload:%s] Vorrat bereit: %s (%s, %sx%s%s)",
                 slug, item.title[:70], human_bytes(entry.size), v.get("width") or "?", v.get("height") or "?",
+                ", H.264/2s-Keyframes" if short_gop else "",
             )
         except asyncio.CancelledError:
             entry.state = "failed"
             entry.error = "abgebrochen"
-            self._cleanup_entry(entry, remove_from_dict=True, release=True)
+            self._cleanup_entry(
+                entry, remove_from_dict=True, release=not entry.preserve_files,
+                keep_partial=entry.preserve_files,
+            )
             raise
         except (VideoTooShort, VideoTooLong) as exc:
             msg = str(exc)
@@ -4660,22 +5033,38 @@ class PreloadManager:
             kind = "zu lang" if isinstance(exc, VideoTooLong) else "zu kurz"
             log.info("[preload:%s] Übersprungen (%s): %s – %s", slug, kind, item.title[:60], msg)
         except Exception as exc:
-            msg = str(exc) or exc.__class__.__name__
-            entry.state = "failed"
-            entry.error = msg
-            entry.detail = msg
-            self.scheduler.mark_failed(item, msg)
-            self._cleanup_entry(entry, remove_from_dict=True, release=False)
-            if any(k in msg for k in ("verlinkt auf", "nicht abspielbar", "Paywall")):
-                log.debug("[preload:%s] Übersprungen (%s): %s", slug, item.title[:50], msg)
+            if entry.preserve_files:
+                # Verdrängter Hintergrund-Download: Teil-Dateien fürs spätere
+                # Fortsetzen behalten, nicht als Fehler des Videos werten.
+                entry.state = "failed"
+                entry.error = "abgebrochen"
+                self._cleanup_entry(
+                    entry, remove_from_dict=True, release=False, keep_partial=True,
+                )
+                log.debug(
+                    "[preload:%s] Download verdrängt – Teil-Download bleibt erhalten: %s",
+                    slug, item.title[:60],
+                )
             else:
-                log.warning("[preload:%s] Übersprungen (%s): %s", slug, item.title[:60], msg)
+                msg = str(exc) or exc.__class__.__name__
+                entry.state = "failed"
+                entry.error = msg
+                entry.detail = msg
+                self.scheduler.mark_failed(item, msg)
+                self._cleanup_entry(entry, remove_from_dict=True, release=False)
+                if any(k in msg for k in ("verlinkt auf", "nicht abspielbar", "Paywall")):
+                    log.debug("[preload:%s] Übersprungen (%s): %s", slug, item.title[:50], msg)
+                else:
+                    log.warning("[preload:%s] Übersprungen (%s): %s", slug, item.title[:60], msg)
         finally:
             entry.done_event.set()
             self._wake(entry.site_id)
 
     # ------------------------------------------------------------------ Aufräumen
-    def _cleanup_entry(self, entry: PreloadEntry, remove_from_dict: bool = False, release: bool = False) -> None:
+    def _cleanup_entry(
+        self, entry: PreloadEntry, remove_from_dict: bool = False, release: bool = False,
+        keep_partial: bool = False,
+    ) -> None:
         entry.unlimited = False
         entry.stop_event.set()
         if release:
@@ -4690,18 +5079,19 @@ class PreloadManager:
                 dq.remove(entry)
         if remove_from_dict and self.entries.get(entry.item.uid) is entry:
             self.entries.pop(entry.item.uid, None)
-        if entry.media_dir:
+        if entry.media_dir and not keep_partial:
             shutil.rmtree(entry.media_dir, ignore_errors=True)
         entry.media_path = ""
         entry.size = 0
 
-    def _abort_entry(self, entry: PreloadEntry, release: bool = True) -> None:
+    def _abort_entry(self, entry: PreloadEntry, release: bool = True, keep_partial: bool = False) -> None:
         if entry.claimed:
             return
+        entry.preserve_files = bool(keep_partial)
         entry.stop_event.set()
         if entry.task is not None and not entry.task.done() and entry.task is not asyncio.current_task():
             entry.task.cancel()
-        self._cleanup_entry(entry, remove_from_dict=True, release=release)
+        self._cleanup_entry(entry, remove_from_dict=True, release=release, keep_partial=keep_partial)
         entry.state = "failed"
         entry.error = "zurückgesetzt"
         entry.done_event.set()

@@ -83,7 +83,7 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.49"
+APP_VERSION = "1.45.50"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -849,6 +849,9 @@ async def api_settings_put(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if abs(float(old.get("loudness_offset_db", 0.0) or 0.0)
            - float(new.get("loudness_offset_db", 0.0) or 0.0)) > 0.001:
         # Lautstärke geändert: Vorrat mit neuem Pegel neu aufbauen.
+        app.state.manager.preloader.reset_for_audio_change()
+    if bool(old.get("short_gop_hls", False)) != bool(new.get("short_gop_hls", False)):
+        # Short-GOP geändert: Vorbereitung (norm.ts) passt nicht mehr → neu aufbauen.
         app.state.manager.preloader.reset_for_audio_change()
     if int(old.get("max_videos_per_site", 0)) != int(new.get("max_videos_per_site", 0)):
         # Top-N-Limit geändert: Vorräte verwerfen, damit das neue Limit sofort greift.

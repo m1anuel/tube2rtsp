@@ -274,6 +274,16 @@
         </div>
         <div class="field toggle">
           <span class="switch">
+            <input id="set-short-gop" name="short_gop_hls" type="checkbox">
+            <span class="slider"></span>
+          </span>
+          <div class="toggle-body">
+            <span data-i18n="chk_short_gop">Short-GOP für HLS (kurze Keyframes)</span>
+            <small data-i18n="chk_short_gop_help">Kodiert Videos mit langen Keyframe-Abständen beim Vorladen auf H.264 mit Keyframes alle 2 s neu. Mehr CPU-Last, dafür kürzere HLS-Segmente und stabilere Latenz.</small>
+          </div>
+        </div>
+        <div class="field toggle">
+          <span class="switch">
             <input id="set-hls-lowlatency" name="hls_low_latency" type="checkbox">
             <span class="slider"></span>
           </span>
@@ -342,6 +352,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=74"></script>
+  <script src="/static/app.js?v=75"></script>
 </body>
 </html>
