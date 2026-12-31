@@ -86,9 +86,10 @@ APP_VERSION = "1.45.25"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
-# iOS/Safari-HLS startet ohne Vorgabe weit hinten in der Live-Playlist (latency ~ playlist window).
+# HLS-Player nahe am Live-Rand starten (bei 1-s-Segmenten und 3er-Fenster reicht -1 s),
+# sonst hängt der TV-Player mehrere Sekunden hinter der eigentlichen Wiedergabe.
 # EXT-X-START (ohne PRECISE) sagt dem nativen Player, nahe am Live-Rand zu starten.
-HLS_START_OFFSET = os.environ.get("HLS_START_OFFSET", "-6").strip()
+HLS_START_OFFSET = os.environ.get("HLS_START_OFFSET", "-1").strip()
 
 
 # ============================================================================ Validierung
