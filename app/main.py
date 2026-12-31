@@ -83,7 +83,7 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.29"
+APP_VERSION = "1.45.30"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -606,6 +606,31 @@ async def api_thumb(uid: str = Query(...)) -> FileResponse:
         raise HTTPException(status_code=404, detail="Kein Vorschaubild")
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
+
+
+@app.get("/api/thumb/live/{which}")
+async def api_thumb_live(which: str) -> Response:
+    """Aktuelles Vorschaubild (current/next) unter fester URL für Home-Assistant entity_picture."""
+    if which not in ("current", "next"):
+        raise HTTPException(status_code=404, detail="Unbekanntes Vorschaubild")
+    status = await build_status()
+    mix = status.get("mix") or {}
+    uid = ""
+    if which == "current":
+        cur = mix.get("current") or {}
+        if cur and not cur.get("system"):
+            uid = str(cur.get("uid") or "")
+    else:
+        upcoming = mix.get("upcoming") or []
+        if upcoming:
+            uid = str(upcoming[0].get("uid") or "")
+    headers = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"}
+    if uid and thumb_exists(uid):
+        return FileResponse(str(thumb_path(uid)), media_type="image/jpeg", headers=headers)
+    icon = STATIC_DIR / "icon.png"
+    if icon.is_file():
+        return FileResponse(str(icon), media_type="image/png", headers=headers)
+    raise HTTPException(status_code=404, detail="Kein Vorschaubild")
 
 @app.get("/api/sites")
 async def api_sites() -> dict[str, Any]:

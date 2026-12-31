@@ -11,6 +11,7 @@ Konfiguration ausschließlich über Umgebungsvariablen (keine Zugangsdaten im Im
   MQTT_TLS=0                    (optional, 1 = TLS mit System-CAs)
   MQTT_DISCOVERY=1              (optional, 0 = keine HA-Discovery-Configs)
   MQTT_DISCOVERY_PREFIX=homeassistant
+  MQTT_PUBLIC_BASE_URL=http://<tube2rtsp-host>:8080  (für entity_picture in HA)
 """
 from __future__ import annotations
 
@@ -68,6 +69,7 @@ class MqttBridge:
         self.discovery_prefix = (
             os.environ.get("MQTT_DISCOVERY_PREFIX", "homeassistant").strip() or "homeassistant"
         ).strip("/")
+        self.public_base_url = os.environ.get("MQTT_PUBLIC_BASE_URL", "").strip().rstrip("/")
         self._base = self.topic_prefix
         self._mix = f"{self._base}/mix"
         self._command_topic = f"{self._mix}/next/set"
@@ -264,14 +266,14 @@ class MqttBridge:
             "payload_not_available": "offline",
             "device": device,
         }
-        # Kombinierte Entitäten: Vorschaubild (image_topic) + alle Video-Attribute
-        # (Titel, Dauer, Site …) über json_attributes_topic in EINER Entity.
+        # Kombinierte Sensor-Entitäten: Zustand = Videotitel, Attribute = Dauer/Site/usw.,
+        # Vorschaubild über entity_picture (live-Endpunkt des WebUI-Ports).
         current_cfg = {
             **common,
             "name": "Aktuelles Video",
             "unique_id": "tube2rtsp_mix_current",
-            "image_topic": f"{self._mix}/current/thumbnail",
-            "content_type": "image/jpeg",
+            "state_topic": f"{self._mix}/current",
+            "value_template": "{{ value_json.title | default('') }}",
             "json_attributes_topic": f"{self._mix}/current",
             "icon": "mdi:play-circle",
         }
@@ -279,11 +281,14 @@ class MqttBridge:
             **common,
             "name": "Nächstes Video",
             "unique_id": "tube2rtsp_mix_next",
-            "image_topic": f"{self._mix}/next/thumbnail",
-            "content_type": "image/jpeg",
+            "state_topic": f"{self._mix}/next",
+            "value_template": "{{ value_json.title | default('') }}",
             "json_attributes_topic": f"{self._mix}/next",
             "icon": "mdi:skip-next-circle",
         }
+        if self.public_base_url:
+            current_cfg["entity_picture"] = f"{self.public_base_url}/api/thumb/live/current"
+            next_cfg["entity_picture"] = f"{self.public_base_url}/api/thumb/live/next"
         button_cfg = {
             **common,
             "name": "Nächstes Video",
@@ -292,18 +297,18 @@ class MqttBridge:
             "payload_press": "next",
             "icon": "mdi:skip-next",
         }
-        # Frühere getrennte Sensor-/Bild-Entitäten aus Home Assistant entfernen.
+        # Frühere getrennte Bild-/Vorschaubild-Entitäten aus Home Assistant entfernen.
         for old_topic in (
-            f"{self.discovery_prefix}/sensor/tube2rtsp_mix_current/config",
-            f"{self.discovery_prefix}/sensor/tube2rtsp_mix_next/config",
+            f"{self.discovery_prefix}/image/tube2rtsp_mix_current/config",
+            f"{self.discovery_prefix}/image/tube2rtsp_mix_next/config",
             f"{self.discovery_prefix}/image/tube2rtsp_mix_current_thumbnail/config",
             f"{self.discovery_prefix}/image/tube2rtsp_mix_next_thumbnail/config",
         ):
             with contextlib.suppress(Exception):
                 client.publish(old_topic, b"", qos=1, retain=True)
         for component, object_id, cfg in (
-            ("image", "tube2rtsp_mix_current", current_cfg),
-            ("image", "tube2rtsp_mix_next", next_cfg),
+            ("sensor", "tube2rtsp_mix_current", current_cfg),
+            ("sensor", "tube2rtsp_mix_next", next_cfg),
             ("button", "tube2rtsp_mix_next_button", button_cfg),
         ):
             topic = f"{self.discovery_prefix}/{component}/{object_id}/config"

@@ -120,6 +120,7 @@ MQTT is disabled by default and is configured **only through environment variabl
 | `MQTT_TLS` | `0` | `1` connects with TLS using system CA certificates |
 | `MQTT_DISCOVERY` | `1` | Publishes Home Assistant discovery configs |
 | `MQTT_DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
+| `MQTT_PUBLIC_BASE_URL` | empty | Base URL of the tube2rtsp WebUI reachable from Home Assistant, e.g. `http://<tube2rtsp-host>:8080`; used for the sensor `entity_picture` preview URLs `/api/thumb/live/current` and `/api/thumb/live/next` |
 
 Topics (with the default prefix):
 
@@ -135,8 +136,9 @@ Topics (with the default prefix):
 - `<prefix>/mix/event`: non-retained JSON events (`current_changed`, `next_changed`,
   `next_video_requested`, `next_video_failed`).
 - `<prefix>/mix/next/set`: command topic; publish `next` (or `1`/`true`) to switch the mix channel to
-  the next video. Home Assistant discovery announces two combined image entities (preview image via
-  `image_topic` plus title/duration/site attributes via `json_attributes_topic`) and one next button.
+  the next video. Home Assistant discovery announces two combined sensor entities (state = title,
+  attributes = duration/site/etc., preview image via `entity_picture` using `MQTT_PUBLIC_BASE_URL`)
+  and one next button.
 
 Example (placeholders only; use your own values in your deployment settings):
 
