@@ -3894,6 +3894,52 @@ class PreloadManager:
                 on_site = 0
         return plan
 
+    def _repeat_active(self) -> bool:
+        worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
+        return bool(worker is not None and worker.kind == "mix" and getattr(worker, "repeat_enabled", False))
+
+    async def pause_for_repeat(self) -> int:
+        """Beim Einschalten von Wiederholen alle unfertigen Vorladungen stoppen.
+
+        Fertige Vorratsvideos bleiben unangetastet; wartende/laufende Einträge werden
+        aus dem Vorrat und aus dem ID-/Titel-Verlauf entfernt (nie gespielt), damit
+        während der Wiederholung kein neues Video in die Playlist nachrutscht.
+        """
+        tasks: list[asyncio.Task] = []
+        paused: list[PreloadEntry] = []
+        stopped = 0
+        for entry in list(self.entries.values()):
+            if entry.claimed or entry.in_use:
+                continue
+            if entry.state not in ("waiting", "preparing"):
+                continue
+            stopped += 1
+            paused.append(entry)
+            entry.stop_event.set()
+            self.scheduler.unpick(entry.item.uid)
+            task = entry.task
+            if task is not None and not task.done() and task is not asyncio.current_task():
+                task.cancel()
+                tasks.append(task)
+            else:
+                self._cleanup_entry(entry, remove_from_dict=True, release=False)
+                entry.state = "failed"
+                entry.error = "Wiederholen aktiv"
+                entry.done_event.set()
+        for task in tasks:
+            with contextlib.suppress(BaseException):
+                await asyncio.gather(task, return_exceptions=True)
+        for entry in paused:
+            # Falls ein Task beim Abbruch nicht selbst aufgeräumt hat (Sicherheitsnetz).
+            if self.entries.get(entry.item.uid) is entry:
+                self._cleanup_entry(entry, remove_from_dict=True, release=False)
+                entry.state = "failed"
+                entry.error = "Wiederholen aktiv"
+                entry.done_event.set()
+        if stopped:
+            log.info("[mix] Wiederholen: %d unfertige Vorladung(en) gestoppt – Vorrat eingefroren", stopped)
+        return stopped
+
     def purge_uid(self, uid: str) -> None:
         """Alle Cache-Dateien eines gespielten Videos entfernen (Vorrat + Vorschaubild)."""
         if not uid:
@@ -3960,8 +4006,7 @@ class PreloadManager:
                 self._abort_entry(entry, release=True)
         # Wiederholen pausiert die Rotation: keine neuen Vorrats-Downloads starten,
         # der bestehende Vorrat bleibt unverändert liegen (kein unnötiges Nachladen).
-        worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
-        if worker is not None and worker.kind == "mix" and getattr(worker, "repeat_enabled", False):
+        if self._repeat_active():
             return
         if limit <= 0:
             for sid in list(self.queues):
@@ -4034,6 +4079,8 @@ class PreloadManager:
                 break
             if sid in self._exhausted_sites:
                 continue
+            if self._repeat_active():
+                return
             try:
                 item = await self.scheduler.pick_for_site(site)
             except asyncio.CancelledError:
@@ -4041,6 +4088,10 @@ class PreloadManager:
             except Exception as exc:
                 log.warning("Vorladen: Auswahl für %s fehlgeschlagen: %s", site.get("name", sid), exc)
                 continue
+            if self._repeat_active():
+                if item is not None:
+                    self.scheduler.unpick(item.uid)
+                return
             if item is None:
                 if not any(e.site_id == sid and e.state in ("waiting", "preparing", "ready") for e in self.entries.values()):
                     self._exhausted_sites.add(sid)
@@ -5633,6 +5684,8 @@ class WorkerManager:
             if enabled and not worker.can_repeat():
                 return {"ok": False, "detail": "Kein laufendes Video zum Wiederholen."}
             worker.set_repeat(bool(enabled))
+            if enabled:
+                await self.preloader.pause_for_repeat()
             return {"ok": True, "enabled": bool(worker.repeat_enabled)}
 
     async def skip_site_video(self, path: str) -> bool:
