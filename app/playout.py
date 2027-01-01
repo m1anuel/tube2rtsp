@@ -683,14 +683,6 @@ class MediaMTX:
         self._stopping = False
 
     def write_config(self) -> None:
-        hls_block = """# Klassisches MPEG-TS-HLS (keine Low-Latency-Parts, kein separates Audio-FMP4):
-# maximal kompatibel mit iOS Safari über HTTP/1.1-Proxy. 1-s-Zielsegmente (real
-# durch Keyframes ~1,5-2 s begrenzt) mit 5 Segmenten im Fenster: kleiner als die
-# alten 5x2 s, aber genug Puffer, damit Player bei GOP-Schwankungen nicht aussteigen.
-hlsVariant: mpegts
-hlsSegmentCount: 5
-hlsSegmentDuration: 1s
-hlsSegmentMaxSize: 50MB"""
         log_file = json.dumps(str(self.log_path))
         cfg = f"""# Automatisch erzeugt von tube2rtsp
 logLevel: info
@@ -706,10 +698,7 @@ rtsp: yes
 rtspTransports: [tcp, udp]
 rtspAddress: :{RTSP_PORT}
 rtmp: no
-hls: yes
-hlsAddress: 127.0.0.1:8888
-hlsAllowOrigin: '*'
-{hls_block}
+hls: no
 webrtc: no
 srt: no
 moq: no
@@ -794,7 +783,7 @@ paths:
                 elif " DBG " in upper:
                     log.debug("[mediamtx] %s", line[:1000])
                 else:
-                    # Info-Zeilen (u. a. RTSP-/HLS-Sessions, Client-Verbindungen)
+                    # Info-Zeilen (u. a. RTSP-Sessions und Client-Verbindungen)
                     # sichtbar in WebUI-/Docker-Logs protokollieren.
                     log.info("[mediamtx] %s", line[:1000])
         except asyncio.CancelledError:

@@ -12,10 +12,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
 import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import adapters
@@ -46,68 +45,10 @@ from .util import clamp_int, setup_logging, slugify
 RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
-# HLS läuft über den WebUI-Proxy; MediaMTX sieht dort nur 127.0.0.1 (httpx).
-# Deshalb merken wir uns die echten HLS-Clients (IP/User-Agent) kurzzeitig pro Pfad.
-_HLS_CLIENTS: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
-_HLS_CLIENT_TTL = 15.0
-
-
-def _track_hls_client(stream_path: str, request: Request) -> None:
-    if not stream_path:
-        return
-    ip = request.client.host if request.client else ""
-    if not ip:
-        return
-    ua = (request.headers.get("user-agent") or "").strip()
-    now = time.monotonic()
-    bucket = _HLS_CLIENTS.setdefault(stream_path, {})
-    for key, val in list(bucket.items()):
-        if now - float(val.get("last") or 0.0) > _HLS_CLIENT_TTL:
-            bucket.pop(key, None)
-            log.info(
-                "[hls] Client getrennt (keine Anfragen seit %.0f s): %s – IP %s, User-Agent: %s",
-                _HLS_CLIENT_TTL, stream_path, val.get("ip") or "?",
-                (val.get("user_agent") or "-")[:160],
-            )
-    key = (ip, ua)
-    if key not in bucket:
-        log.info(
-            "[hls] Client verbunden: %s – IP %s, User-Agent: %s",
-            stream_path, ip, (ua or "-")[:160],
-        )
-    bucket[key] = {"ip": ip, "user_agent": ua, "protocol": "HLS", "last": now}
-
-
-def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
-    bucket = _HLS_CLIENTS.get(stream_path)
-    if not bucket:
-        return []
-    now = time.monotonic()
-    out: list[dict[str, Any]] = []
-    for key, val in list(bucket.items()):
-        if now - float(val.get("last") or 0.0) > _HLS_CLIENT_TTL:
-            bucket.pop(key, None)
-            log.info(
-                "[hls] Client getrennt (keine Anfragen seit %.0f s): %s – IP %s, User-Agent: %s",
-                _HLS_CLIENT_TTL, stream_path, val.get("ip") or "?",
-                (val.get("user_agent") or "-")[:160],
-            )
-            continue
-        out.append({"ip": val["ip"], "user_agent": val["user_agent"], "protocol": "HLS"})
-    if not bucket:
-        _HLS_CLIENTS.pop(stream_path, None)
-    return out
-
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.55"
+APP_VERSION = "1.45.56"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
-HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
-# HLS-Startabstand: "auto" richtet sich nach der tatsächlichen Segmentlänge
-# (Quell-GOPs können Segmente auf ~10 s strecken) und plant ein Segment Puffer
-# plus 2 s Reserve ein – sonst hungert der Player am Segmentende (Ruckeln).
-# Eine feste Zahl (z. B. "-6") kann per Env erzwungen werden.
-HLS_START_OFFSET = os.environ.get("HLS_START_OFFSET", "auto").strip()
 
 
 # ============================================================================ Validierung
@@ -338,7 +279,7 @@ async def build_status() -> dict[str, Any]:
     def _reader_clients(path: str, readers: int) -> list[dict[str, Any]]:
         if readers <= 0:
             return []
-        return list(rtsp_readers.get(path, [])) + _hls_clients(path)
+        return list(rtsp_readers.get(path, []))
 
     mix_on_demand = bool(store.settings.get("mix_on_demand", True))
     mix_status = manager.worker_status(MIX_STREAM)
@@ -489,138 +430,6 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
-
-
-@app.get("/player")
-async def player() -> FileResponse:
-    """Minimaler Vollbild-Player (HLS) für iOS Safari & Co. mit 'Nächstes Video'-Button."""
-    return FileResponse(STATIC_DIR / "player.html", headers={"Cache-Control": "no-store"})
-
-
-def _add_hls_start_tag(text: str) -> str:
-    """In Medien-Playlists EXT-X-START passend zur Segmentlänge ergänzen."""
-    if "#EXT-X-STREAM-INF" in text or "#EXTINF" not in text or "#EXT-X-START:" in text:
-        return text
-    lines = text.splitlines()
-    raw = HLS_START_OFFSET.strip()
-    value = raw
-    if raw.lower() == "auto":
-        durations: list[float] = []
-        for line in lines:
-            if line.startswith("#EXTINF:"):
-                try:
-                    durations.append(float(line.split(":", 1)[1].split(",", 1)[0]))
-                except (ValueError, IndexError):
-                    pass
-        if durations:
-            # Längstes Segment im Fenster als Puffer nehmen: bei langen GOPs wechseln
-            # sich lange und kurze Segmente ab; das nächste Segment kann wieder lang
-            # sein. Plus 3 s Reserve, höchstens 60 % des Playlist-Fensters.
-            longest = max(max(durations), 0.1)
-            total = sum(durations)
-            # Nie vor den Playlist-Anfang springen: höchstens bis kurz vor Segment 1.
-            target = min(longest + 3.0, max(0.5, total - 0.5))
-            value = f"-{target:.1f}"
-        else:
-            value = "-2.0"
-    else:
-        try:
-            float(raw)
-        except ValueError:
-            return text
-    idx = 1
-    if len(lines) > 1 and lines[1].startswith("#EXT-X-VERSION"):
-        idx = 2
-    lines.insert(idx, f"#EXT-X-START:TIME-OFFSET={value}")
-    return "\n".join(lines) + "\n"
-
-
-@app.api_route("/hls/{path:path}", methods=["GET", "HEAD"])
-async def hls_proxy(path: str, request: Request) -> Response:
-    """MediaMTX-HLS (nur lokal) über den WebUI-Port erreichbar machen."""
-    # HLS-Zugriff auf den Mix-Kanal startet ihn im On-Demand-Modus (auch wenn MediaMTX
-    # den runOnDemand-Helfer nicht für HLS-Requests auslöst).
-    if path == MIX_STREAM or path.startswith(MIX_STREAM + "/"):
-        manager = getattr(app.state, "manager", None)
-        if (manager is not None and manager.store.settings.get("mix_on_demand", True)
-                and manager.store.settings.get("mix_enabled", True)):
-            try:
-                await manager.ensure_on_demand(MIX_STREAM)
-                # Erst antworten, wenn der Publisher live ist – sonst liefert
-                # MediaMTX HLS vorübergehend 401/404 und TV-Player (z. B. MiTV)
-                # zeigen kurz Fehler oder brechen den Versuch ab.
-                with contextlib.suppress(Exception):
-                    await manager.wait_path_live(MIX_STREAM, timeout=8.0)
-            except Exception:
-                pass
-    stream_path = path.split("/", 1)[0]
-    if stream_path:
-        _track_hls_client(stream_path, request)
-    url = f"{HLS_UPSTREAM}/{path}"
-    if request.url.query:
-        url += "?" + request.url.query
-    # MediaMTX-HLS nutzt einen Cookie-Check (302 + Set-Cookie); Redirects/Cookies
-    # übernimmt httpx intern, damit der Browser nur einfache /hls/...-URLs sieht.
-    client = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=3.0), follow_redirects=True)
-    headers: dict[str, str] = {}
-    for k in ("range", "if-none-match", "if-modified-since"):
-        if k in request.headers:
-            headers[k] = request.headers[k]
-    try:
-        upstream = await client.send(client.build_request(request.method, url, headers=headers), stream=True)
-    except Exception as exc:
-        await client.aclose()
-        log.warning(
-            "[hls] HLS-Proxy-Fehler für %s: %s", path, exc,
-        )
-        raise HTTPException(status_code=502, detail=f"HLS nicht erreichbar: {exc}") from exc
-    if upstream.status_code >= 400:
-        ip = request.client.host if request.client else "?"
-        ua = (request.headers.get("user-agent") or "-").strip()[:160]
-        log.info(
-            "[hls] %s lieferte HTTP %s für %s – IP %s, User-Agent: %s",
-            path, upstream.status_code, request.method, ip, ua,
-        )
-    out_headers: dict[str, str] = {}
-    for k in (
-        "content-type", "content-length", "cache-control", "etag", "last-modified",
-        "accept-ranges", "content-range",
-    ):
-        if k in upstream.headers:
-            out_headers[k] = upstream.headers[k]
-
-    upstream_ct = upstream.headers.get("content-type") or ""
-    is_m3u8 = "mpegurl" in upstream_ct.lower() or path.lower().endswith(".m3u8")
-    if is_m3u8 and request.method == "GET" and upstream.status_code == 200:
-        try:
-            raw = await upstream.aread()
-            text = raw.decode("utf-8", "replace")
-            data = _add_hls_start_tag(text).encode("utf-8")
-        finally:
-            with contextlib.suppress(Exception):
-                await upstream.aclose()
-            with contextlib.suppress(Exception):
-                await client.aclose()
-        out_headers["content-length"] = str(len(data))
-        out_headers.pop("etag", None)
-        out_headers.pop("last-modified", None)
-        out_headers["cache-control"] = "no-store, no-cache, must-revalidate"
-        return Response(content=data, status_code=200, headers=out_headers, media_type=upstream_ct)
-
-    async def body():
-        try:
-            async for chunk in upstream.aiter_raw():
-                yield chunk
-        finally:
-            with contextlib.suppress(Exception):
-                await upstream.aclose()
-            with contextlib.suppress(Exception):
-                await client.aclose()
-
-    return StreamingResponse(
-        body(), status_code=upstream.status_code, headers=out_headers,
-        media_type=upstream_ct or None,
-    )
 
 
 @app.get("/favicon.ico")

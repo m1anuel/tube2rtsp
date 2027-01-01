@@ -9,14 +9,11 @@ preloading, and logs.
 
 - **Mix channel** at `rtsp://<host>:<rtsp-port>/tube2rtsp`: plays active sites in order and switches to
   the next site after a configurable number of videos. On-demand is enabled by default and
-  configurable: the mix starts on RTSP/HLS access and stops after the shared on-demand grace
+  configurable: the mix starts on RTSP access and stops after the shared on-demand grace
   period without viewers (minutes, adjustable in 5-minute steps; applies to mix and site channels). It runs continuously live, independent of
   connected viewers.
 - **Per-site channels** at `rtsp://<host>:<rtsp-port>/site-<slug>`: start on demand when a client
   connects and stop automatically after a configurable grace period without viewers.
-- **Fullscreen web player** at `http://<host>:<web-port>/player` (optionally `?stream=site-<slug>`):
-  HLS playback optimized for iOS Safari with a large "Next video" button; low CPU (remux only,
-  no transcoding). The HLS stream is proxied through the web UI port (no extra port needed).
 - **Web UI** at `http://<host>:<web-port>/`: add, edit, remove, reorder, enable, and test sites;
   choose sort orders and videos per site; view live status and logs. Available in German and
   English via the flag switcher in the top bar (choice is stored in the browser).
@@ -104,7 +101,7 @@ sort order, and description.
 | Preload count | Total upcoming videos prepared in advance (finished videos already waiting in the mix queue count toward this total; nothing extra is downloaded once the configured number is ready); zero disables preloading |
 | Max download speed | Global download limit in Mbit/s across preload and playback downloads (0 = unlimited); the next video to be played always loads without limit, further preloads are throttled |
 | Mix channel enabled | Make the mix channel available |
-| Mix channel on-demand | Start the mix only on RTSP/HLS access and stop it after the grace period without viewers |
+| Mix channel on-demand | Start the mix only on RTSP access and stop it after the grace period without viewers |
 | On-demand grace period (mix + site channels) | How long on-demand streams (mix and per-site channels) keep running without viewers before stopping, in minutes with 5-minute steps (default 5, range 5–1440) |
 | RTSP port | Display only; set through the deployment environment |
 
