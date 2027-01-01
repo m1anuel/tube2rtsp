@@ -773,7 +773,7 @@
       renderTopbar();
       renderMix();
       const sig = JSON.stringify(st.sites.map((s) => [
-        s.id, s.name, s.slug, s.adapter, s.enabled, s.base_url, s.sort, s.count_before_switch, s.order, s.config, s.sorts,
+        s.id, s.name, s.slug, s.adapter, s.enabled, s.base_url, s.sort, s.order, s.config, s.sorts,
       ]));
       if (sig !== S.lastSitesSig) {
         S.lastSitesSig = sig;
@@ -1751,7 +1751,7 @@
       const m = {
         mode: 'edit', siteId: existing.id, name: existing.name || '', slug: existing.slug || '',
         adapter: existing.adapter, base_url: existing.base_url || '', enabled: !!existing.enabled,
-        sort: existing.sort || '', count_before_switch: existing.count_before_switch ?? 3,
+        sort: existing.sort || '',
         config: deepCopy(existing.config || {}), testResult: null, templateKey: 'custom', sortIndex: 0,
       };
       ensureConfigShape(m);
@@ -1768,7 +1768,7 @@
       mode: 'add', siteId: null, name: '', slug: '', adapter,
       base_url: info.builtin ? (info.base_url || '') : '',
       enabled: true, sort: info.builtin ? (info.default_sort || '') : '',
-      count_before_switch: 3, config: {}, testResult: null,
+      config: {}, testResult: null,
       templateKey: 'wptube', sortIndex: 0,
     };
     if (adapter === 'html') {

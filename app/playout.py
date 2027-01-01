@@ -12,7 +12,6 @@ import re
 import shutil
 import socket
 import socketserver
-import sys
 import threading
 import time
 from collections import deque
@@ -51,10 +50,6 @@ PRELOAD_MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
 SLATE_DURATION = 1.8
 GAP = 0.25
 
-# Teil-Downloads verdrängter Hintergrund-Downloads bleiben zum Fortsetzen liegen.
-PARTIAL_MARKER = ".partial"
-PARTIAL_TTL_SECONDS = 24 * 3600
-PARTIAL_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 
 
 def thumb_path(uid: str) -> Path:
@@ -320,14 +315,9 @@ LOUDNESS_LIMITER = 0.794   # ca. -2 dBFS Sample-Peak; hält AAC-True-Peak unter 
 class GlobalRateLimiter:
     """Globales Download-Limit (Mbit/s) für alle HTTP-Downloads + yt-dlp-Prozesse.
 
-    Alle begrenzten Downloads (direkte HTTP-Downloads und yt-dlp über den lokalen
+    Alle Downloads (direkte HTTP-Downloads, HLS und yt-dlp über den lokalen
     Drossel-Proxy) buchen ihre Bytes gegen denselben Token-Bucket. So teilen sich
-    alle Verbindungen und auch mehrere gleichzeitige yt-dlp-Prozesse exakt das
-    globale Limit.
-
-    Ausnahme „Nächstes Video“: Der Download, der gerade als Nächstes abgespielt
-    werden soll, läuft ohne Limit (Callable pro Download, damit eine laufende
-    Vorbereitung dynamisch zum Ziel werden kann); alles danach wird gedrosselt.
+    alle Verbindungen und Prozesse exakt das globale Limit.
     """
 
     def __init__(self) -> None:
@@ -369,14 +359,6 @@ class GlobalRateLimiter:
 
 
 DOWNLOAD_LIMITER = GlobalRateLimiter()
-
-
-def _is_unlimited(value: Any) -> bool:
-    """unlimited kann bool oder Callable sein (dynamische Priorität fürs nächste Video)."""
-    try:
-        return bool(value() if callable(value) else value)
-    except Exception:
-        return False
 
 
 class _ThrottleProxyHandler(socketserver.BaseRequestHandler):
@@ -658,17 +640,6 @@ def _download_aborted(obj: Any) -> bool:
     return bool(ev is not None and ev.is_set())
 
 
-def _resume_meta_path(out_path: Path) -> Path:
-    return out_path.parent / (out_path.name + ".resume.json")
-
-
-def _is_partial_preload_dir(path: Path) -> bool:
-    try:
-        return path.is_dir() and (path / PARTIAL_MARKER).is_file()
-    except OSError:
-        return False
-
-
 # ============================================================================ MediaMTX
 class MediaMTX:
     LOG_MAX_BYTES = 8 * 1024 * 1024
@@ -680,7 +651,6 @@ class MediaMTX:
         self.stdout_task: asyncio.Task | None = None
         self.stderr_task: asyncio.Task | None = None
         self.client = httpx.AsyncClient(base_url=MEDIAMTX_API, timeout=httpx.Timeout(8.0, connect=3.0))
-        self._stopping = False
 
     def write_config(self) -> None:
         log_file = json.dumps(str(self.log_path))
@@ -727,7 +697,6 @@ paths:
         self.config_path.write_text(cfg, encoding="utf-8")
 
     async def start(self) -> None:
-        self._stopping = False
         # Protokolldatei beim Start rotieren, damit sie nicht unbegrenzt wächst.
         try:
             if self.log_path.exists() and self.log_path.stat().st_size > self.LOG_MAX_BYTES:
@@ -795,7 +764,6 @@ paths:
         return self.proc is not None and self.proc.returncode is None
 
     async def stop(self) -> None:
-        self._stopping = True
         proc = self.proc
         if proc is not None and proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
@@ -952,7 +920,6 @@ class StreamWorker:
         self._video_src: "Segment | None" = None   # vollständige Quelle des laufenden Videos (für Spulen)
         self._seek_req: float | None = None
         self._seek_target: float = 0.0
-        self._seek_base: float = 0.0
         self._paused = False
         self._pause_req = False
         self._pause_position = 0.0
@@ -968,7 +935,6 @@ class StreamWorker:
         self.held: set[str] = set()
         self._preparing_uid: str | None = None   # gerade vom Producer gepicktes/vorbereitetes Video
         self._preparing_site_id: str | None = None
-        self.failed_attempts = 0
         self.mix_site_id: str | None = None
         self.mix_videos_on_site = 0
         # Sanfter Seitenwechsel: Publisher/RTSP-Verbindung bleibt bestehen, der
@@ -996,7 +962,6 @@ class StreamWorker:
         self._prepare_cancel = threading.Event()
         self._cleanup_done = False
         self._ffmpeg_lines: deque[str] = deque(maxlen=12)
-        self._slate_sent_for_wait = 0.0
         self.state: dict[str, Any] = {
             "name": name,
             "kind": kind,
@@ -1016,7 +981,6 @@ class StreamWorker:
             "position": None,
             "repeat": False,
         }
-        self._started_at = time.monotonic()
 
     # ------------------------------------------------------------------ Steuerung
     def start(self) -> None:
@@ -1347,7 +1311,6 @@ class StreamWorker:
         self._paused = False
         self._pause_req = False
         self._seek_target = float(self._pause_position)
-        self._seek_base = float(self.next_offset)
         self._last_end_offset = float(self.next_offset)
         self._switch_mode = "seek"
         self._switch_target = None
@@ -1476,7 +1439,6 @@ class StreamWorker:
         self._video_src = None
         self._seek_req = None
         self._seek_target = 0.0
-        self._seek_base = 0.0
         self._paused = False
         self._pause_req = False
         self._pause_info = None
@@ -1561,7 +1523,6 @@ class StreamWorker:
         self._last_end_offset = self.next_offset
         self.state["status"] = "playing"
         self.state["detail"] = ""
-        self._started_at = time.monotonic()
         log.info("[%s] Publisher läuft (nächster PTS-Offset %.2fs)", self.name, self.next_offset)
 
         self.filler_task = asyncio.create_task(self._filler_loop(), name=f"filler-{self.name}")
@@ -1683,7 +1644,6 @@ class StreamWorker:
                 self.next_offset = new_offset
                 self._last_end_offset = new_offset
                 self._seek_target = target
-                self._seek_base = new_offset
                 src = self._video_src
                 if src is not None and Path(seg.ts_path) != Path(src.ts_path):
                     with contextlib.suppress(FileNotFoundError):
@@ -2099,7 +2059,6 @@ class StreamWorker:
             self._switching = False
             self._switch_req_event.clear()
             self._seek_target = 0.0
-            self._seek_base = 0.0
             if self.manager is not None:
                 self.manager.preloader.kick()
             log.info(
@@ -2845,26 +2804,12 @@ class StreamWorker:
                     self.seq += 1
                     dl_dir = self.cache_dir / "dl" / f"{self.seq:05d}"
                     dl_dir.mkdir(parents=True, exist_ok=True)
-                    # Nächstes Video (kein fertiges Folgevideo in der Warteschlange) →
-                    # ohne Limit; Vorausschau für übernächstes Video → gedrosselt.
-                    unlimited = lambda: not self._has_queued_real()
-                    if _is_unlimited(unlimited):
-                        log.info(
-                            "[%s] Nächstes Video lädt ohne Limit: %s",
-                            self.name, item.title[:70],
-                        )
                     if resolved.mode == "http":
-                        media_path = await self._download_http(
-                            item, resolved, dl_dir, unlimited=unlimited,
-                        )
+                        media_path = await self._download_http(item, resolved, dl_dir)
                     elif resolved.mode == "hls":
-                        media_path = await self._download_hls(
-                            item, resolved, dl_dir, unlimited=unlimited,
-                        )
+                        media_path = await self._download_hls(item, resolved, dl_dir)
                     else:
-                        media_path = await self._download_ytdlp(
-                            item, resolved, dl_dir, unlimited=unlimited,
-                        )
+                        media_path = await self._download_ytdlp(item, resolved, dl_dir)
                     self._set_prefetch({
                         "stage": "remux", "title": item.title, "site_name": item.site_name,
                         "pct": None, "detail": "Bereite Wiedergabe vor …",
@@ -2977,7 +2922,7 @@ class StreamWorker:
         })
 
     async def _download_http(
-        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any = False,
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path,
     ) -> Path:
         path_low = urlparse(resolved.url).path.lower()
         ext = ".mp4"
@@ -2986,23 +2931,13 @@ class StreamWorker:
                 ext = cand
                 break
         out_path = dl_dir / f"media{ext}"
-        await asyncio.to_thread(self._download_http_sync, item, resolved, out_path, unlimited)
+        await asyncio.to_thread(self._download_http_sync, item, resolved, out_path)
         return out_path
 
-    PARALLEL_MIN_BYTES = 16 * 1024 * 1024
-    PARALLEL_MAX_PARTS = 16
-    PARALLEL_WORKERS = 12
-    PART_TARGET_BYTES = 8 * 1024 * 1024
-
     def _download_http_sync(
-        self, item: VideoItem, resolved: ResolvedStream, out_path: Path, unlimited: Any = False,
+        self, item: VideoItem, resolved: ResolvedStream, out_path: Path,
     ) -> None:
-        """Direkter Datei-Download per curl_cffi (Chrome-Fingerprint), läuft in einem Thread.
-
-        Große Dateien werden – wenn der Server Range-Requests unterstützt – in mehreren
-        Teilen parallel geladen; manche CDNs drosseln die Geschwindigkeit pro Verbindung.
-        Bereits geladene Teile eines verdrängten Downloads werden per Range fortgesetzt.
-        """
+        """Direkter Datei-Download per curl_cffi in einem Thread (eine Verbindung)."""
         import time as _time
 
         from curl_cffi import requests as curl_requests
@@ -3010,103 +2945,6 @@ class StreamWorker:
         headers = dict(resolved.headers or {})
         headers.setdefault("User-Agent", adapters.USER_AGENT)
         headers.setdefault("Accept", "*/*")
-        meta_path = _resume_meta_path(out_path)
-
-        # Range-Unterstützung und Gesamtgröße ermitteln
-        total = 0
-        try:
-            probe_session = curl_requests.Session(impersonate="chrome")
-            try:
-                pr = probe_session.get(
-                    resolved.url, headers={**headers, "Range": "bytes=0-0"},
-                    stream=True, timeout=45, allow_redirects=True,
-                )
-                try:
-                    if pr.status_code == 206:
-                        cr = pr.headers.get("content-range") or ""
-                        m = re.search(r"/(\d+)\s*$", cr)
-                        if m:
-                            total = int(m.group(1))
-                finally:
-                    with contextlib.suppress(Exception):
-                        pr.close()
-            finally:
-                with contextlib.suppress(Exception):
-                    probe_session.close()
-        except Exception as exc:
-            log.debug("[%s] Range-Probe fehlgeschlagen: %s", self.name, exc)
-
-        # Falls die Probe scheitert, aber ein Parallel-Teil-Download existiert:
-        # dessen bekannte Gesamtgröße zum Fortsetzen nutzen.
-        if not total:
-            meta = read_json(meta_path, None)
-            if isinstance(meta, dict) and meta.get("mode") == "parallel":
-                try:
-                    total = int(meta.get("total") or 0)
-                except Exception:
-                    total = 0
-
-        if total >= self.PARALLEL_MIN_BYTES:
-            try:
-                self._download_parallel(item, resolved, headers, out_path, total, unlimited=unlimited)
-                self._progress(item, f"Geladen ({human_bytes(total)})", total, total)
-                return
-            except PublisherStopped:
-                raise
-            except Exception as exc:
-                if _download_aborted(self):
-                    raise PublisherStopped("gestoppt")
-                log.warning(
-                    "[%s] Paralleler Download fehlgeschlagen (%s) – versuche Einzelverbindung",
-                    self.name, exc,
-                )
-                with contextlib.suppress(FileNotFoundError):
-                    out_path.unlink()
-                for p in out_path.parent.glob(out_path.name + ".part*"):
-                    with contextlib.suppress(FileNotFoundError):
-                        p.unlink()
-                with contextlib.suppress(FileNotFoundError):
-                    meta_path.unlink()
-
-        # Einzelverbindung mit Resume: vorhandene Teil-Datei per Range fortsetzen.
-        meta = read_json(meta_path, None)
-        existing = out_path.stat().st_size if out_path.is_file() else 0
-        if isinstance(meta, dict) and meta.get("mode") == "single":
-            try:
-                meta_total = int(meta.get("total") or 0)
-            except Exception:
-                meta_total = 0
-            if total and meta_total and meta_total != total:
-                # Andere Datei/Quelle als beim Abbruch → neu beginnen.
-                existing = 0
-                with contextlib.suppress(FileNotFoundError):
-                    out_path.unlink()
-        elif existing > 0 and total and existing > total:
-            existing = 0
-            with contextlib.suppress(FileNotFoundError):
-                out_path.unlink()
-        if total and existing > total:
-            existing = 0
-            with contextlib.suppress(FileNotFoundError):
-                out_path.unlink()
-        if total and existing == total and existing >= 1024:
-            with contextlib.suppress(Exception):
-                meta_path.unlink()
-            self._progress(item, f"Geladen ({human_bytes(existing)})", existing, total)
-            return
-        try:
-            atomic_write_json(meta_path, {
-                "version": 1, "mode": "single", "total": total, "name": out_path.name,
-            })
-        except Exception:
-            pass
-        if existing > 0:
-            log.info(
-                "[%s] Setze Download fort: %s%s",
-                self.name, human_bytes(existing),
-                f" / {human_bytes(total)}" if total else "",
-            )
-
         last_exc: Exception | None = None
         for attempt in range(2):
             if _download_aborted(self):
@@ -3114,56 +2952,25 @@ class StreamWorker:
             session = None
             resp = None
             try:
-                have = out_path.stat().st_size if out_path.is_file() else 0
-                if total and have > total:
-                    have = 0
-                    with contextlib.suppress(FileNotFoundError):
-                        out_path.unlink()
-                if total and have == total and have >= 1024:
-                    with contextlib.suppress(FileNotFoundError):
-                        meta_path.unlink()
-                    self._progress(item, f"Geladen ({human_bytes(have)})", have, total)
-                    return
-                req_headers = dict(headers)
-                if have > 0:
-                    req_headers["Range"] = f"bytes={have}-"
                 session = curl_requests.Session(impersonate="chrome")
                 resp = session.get(
-                    resolved.url, headers=req_headers, stream=True, timeout=45, allow_redirects=True,
+                    resolved.url, headers=headers, stream=True, timeout=45, allow_redirects=True,
                 )
-                if resp.status_code == 416 and total and have >= total:
-                    with contextlib.suppress(FileNotFoundError):
-                        meta_path.unlink()
-                    self._progress(item, f"Geladen ({human_bytes(have)})", have, total)
-                    return
                 if resp.status_code >= 400:
                     raise RuntimeError(f"Download HTTP {resp.status_code}")
                 ctype = (resp.headers.get("content-type") or "").lower()
                 if "text/html" in ctype:
                     raise RuntimeError("Download lieferte HTML statt Video (evtl. Cloudflare/Token abgelaufen)")
-                if resp.status_code == 206 and have > 0:
-                    done = have
-                    mode = "ab"
-                    if not total:
-                        cr = resp.headers.get("content-range") or ""
-                        m = re.search(r"/(\d+)\s*$", cr)
-                        if m:
-                            total = int(m.group(1))
-                else:
-                    # Server ignoriert Range (200) oder es gibt noch keine Teildatei → neu schreiben.
-                    have = 0
-                    done = 0
-                    mode = "wb"
-                    total = int(resp.headers.get("content-length") or 0) or total
+                total = int(resp.headers.get("content-length") or 0)
+                done = 0
                 last_update = 0.0
-                with open(out_path, mode) as fh:
+                with open(out_path, "wb") as fh:
                     for chunk in resp.iter_content(CHUNK):
                         if _download_aborted(self):
                             raise PublisherStopped("gestoppt")
                         if not chunk:
                             continue
-                        if not _is_unlimited(unlimited):
-                            DOWNLOAD_LIMITER.consume(len(chunk))
+                        DOWNLOAD_LIMITER.consume(len(chunk))
                         fh.write(chunk)
                         done += len(chunk)
                         now = _time.monotonic()
@@ -3177,15 +2984,14 @@ class StreamWorker:
                     raise RuntimeError(f"Download unvollständig ({done}/{total} Bytes)")
                 if done < 1024:
                     raise RuntimeError("Download zu klein")
-                with contextlib.suppress(FileNotFoundError):
-                    meta_path.unlink()
                 self._progress(item, f"Geladen ({human_bytes(done)})", done, total or done)
                 return
             except PublisherStopped:
                 raise
             except Exception as exc:
                 last_exc = exc
-                # Teil-Datei nicht löschen: der nächste Versuch setzt per Range fort.
+                with contextlib.suppress(FileNotFoundError):
+                    out_path.unlink()
                 if attempt == 0 and not _download_aborted(self):
                     _time.sleep(1.0)
             finally:
@@ -3197,201 +3003,12 @@ class StreamWorker:
                         session.close()
         raise RuntimeError(f"Download fehlgeschlagen: {last_exc}")
 
-    def _download_parallel(
-        self, item: VideoItem, resolved: ResolvedStream, headers: dict[str, str],
-        out_path: Path, total: int, unlimited: Any = False,
-    ) -> None:
-        """Datei in mehreren Range-Teilen parallel laden und zusammenfügen.
-
-        Vorhandene Teil-Dateien werden erkannt und per Range ab der bereits
-        geschriebenen Position fortgesetzt (Resume nach Verdrängung/Neustart).
-        """
-        import threading
-        import time as _time
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-
-        from curl_cffi import requests as curl_requests
-
-        n_parts = max(2, min(self.PARALLEL_MAX_PARTS, (total + self.PART_TARGET_BYTES - 1) // self.PART_TARGET_BYTES))
-        chunk = (total + n_parts - 1) // n_parts
-        parts = [(i, i * chunk, min(total - 1, (i + 1) * chunk - 1)) for i in range(n_parts) if i * chunk < total]
-        workers = min(self.PARALLEL_WORKERS, len(parts))
-        meta_path = _resume_meta_path(out_path)
-        meta = read_json(meta_path, None)
-        layout_ok = (
-            isinstance(meta, dict)
-            and meta.get("mode") == "parallel"
-            and int(meta.get("total") or 0) == total
-            and int(meta.get("chunk") or 0) == chunk
-            and int(meta.get("parts") or 0) == len(parts)
-            and str(meta.get("name") or "") == out_path.name
-        )
-        if not layout_ok:
-            for p in out_path.parent.glob(out_path.name + ".part*"):
-                with contextlib.suppress(FileNotFoundError):
-                    p.unlink()
-            with contextlib.suppress(FileNotFoundError):
-                out_path.unlink()
-            try:
-                atomic_write_json(meta_path, {
-                    "version": 1, "mode": "parallel", "total": total,
-                    "chunk": chunk, "parts": len(parts), "name": out_path.name,
-                })
-            except Exception:
-                pass
-
-        existing_bytes: dict[int, int] = {}
-        initial_done = 0
-        for idx, start, end in parts:
-            part_path = out_path.parent / f"{out_path.name}.part{idx:02d}"
-            want = end - start + 1
-            have = part_path.stat().st_size if part_path.is_file() else 0
-            if have > want:
-                with contextlib.suppress(FileNotFoundError):
-                    part_path.unlink()
-                have = 0
-            existing_bytes[idx] = have
-            initial_done += have
-
-        log.info(
-            "[%s] Paralleler Download: %s in %d Teilen (%d Verbindungen)%s",
-            self.name, human_bytes(total), len(parts), workers,
-            f" – setze fort ({human_bytes(initial_done)} vorhanden)" if initial_done else "",
-        )
-        abort = threading.Event()
-        done_lock = threading.Lock()
-        state = {"done": initial_done, "last": 0.0}
-
-        def _fetch_part(idx: int, start: int, end: int) -> Path:
-            part_path = out_path.parent / f"{out_path.name}.part{idx:02d}"
-            want = end - start + 1
-            last_exc: Exception | None = None
-            for attempt in range(2):
-                if _download_aborted(self):
-                    raise PublisherStopped("gestoppt")
-                if abort.is_set():
-                    raise RuntimeError("Download abgebrochen")
-                have = part_path.stat().st_size if part_path.is_file() else 0
-                if have > want:
-                    with contextlib.suppress(FileNotFoundError):
-                        part_path.unlink()
-                    have = 0
-                if have == want:
-                    return part_path
-                sess = None
-                resp = None
-                written = have
-                try:
-                    sess = curl_requests.Session(impersonate="chrome")
-                    hs = dict(headers)
-                    hs["Range"] = f"bytes={start + have}-{end}"
-                    resp = sess.get(resolved.url, headers=hs, stream=True, timeout=45, allow_redirects=True)
-                    if resp.status_code != 206:
-                        raise RuntimeError(f"Teil {idx}: HTTP {resp.status_code} (206 erwartet)")
-                    with open(part_path, "ab" if have else "wb") as fh:
-                        for c in resp.iter_content(CHUNK):
-                            if _download_aborted(self):
-                                raise PublisherStopped("gestoppt")
-                            if abort.is_set():
-                                raise RuntimeError("Download abgebrochen")
-                            if not c:
-                                continue
-                            if not _is_unlimited(unlimited):
-                                DOWNLOAD_LIMITER.consume(len(c))
-                            fh.write(c)
-                            written += len(c)
-                            with done_lock:
-                                state["done"] += len(c)
-                                now = _time.monotonic()
-                                if now - state["last"] >= 0.5:
-                                    state["last"] = now
-                                    d = state["done"]
-                                    self._progress(
-                                        item, f"Lädt herunter … {human_bytes(d)} / {human_bytes(total)}", d, total,
-                                    )
-                    if written < want:
-                        raise RuntimeError(f"Teil {idx} unvollständig ({written}/{want})")
-                    return part_path
-                except PublisherStopped:
-                    raise
-                except Exception as exc:
-                    last_exc = exc
-                    # Bereits geschriebene Bytes behalten; nächster Versuch setzt per Range fort.
-                    if attempt == 0 and not _download_aborted(self) and not abort.is_set():
-                        _time.sleep(0.8)
-                finally:
-                    if resp is not None:
-                        with contextlib.suppress(Exception):
-                            resp.close()
-                    if sess is not None:
-                        with contextlib.suppress(Exception):
-                            sess.close()
-            raise RuntimeError(f"Teil {idx} fehlgeschlagen: {last_exc}")
-
-        results: dict[int, Path] = {}
-        pending = {i: (s, e) for i, s, e in parts}
-        last_errors: dict[int, Exception] = {}
-        rounds = 3
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dl") as ex:
-            # Einzelne Teile können z. B. durch kurzzeitige SSL-/DNS-Aussetzer scheitern.
-            # Statt den ganzen Download abzubrechen und langsam per Einzelverbindung neu
-            # zu starten, werden nur die fehlenden Teile erneut versucht.
-            for round_no in range(rounds):
-                if not pending:
-                    break
-                if abort.is_set():
-                    raise RuntimeError("Download abgebrochen")
-                if round_no:
-                    _time.sleep(1.0 * round_no)
-                futures = {ex.submit(_fetch_part, i, s, e): i for i, (s, e) in pending.items()}
-                round_errors: dict[int, Exception] = {}
-                for fut in as_completed(futures):
-                    idx = futures[fut]
-                    try:
-                        results[idx] = fut.result()
-                    except PublisherStopped:
-                        abort.set()
-                        for f in futures:
-                            f.cancel()
-                        raise
-                    except Exception as exc:
-                        round_errors[idx] = exc
-                pending = {i: pending[i] for i in round_errors}
-                last_errors = round_errors
-                if round_errors:
-                    log.debug(
-                        "[%s] Paralleler Download: %d Teil(e) fehlgeschlagen (Versuch %d/%d): %s – versuche erneut",
-                        self.name, len(round_errors), round_no + 1, rounds, next(iter(round_errors.values())),
-                    )
-        if pending:
-            idx = sorted(pending)[0]
-            raise RuntimeError(f"Teil {idx} fehlgeschlagen: {last_errors.get(idx)}")
-
-        with open(out_path, "wb") as out:
-            for i, _, _ in parts:
-                part_path = results[i]
-                with open(part_path, "rb") as pf:
-                    shutil.copyfileobj(pf, out, 1024 * 1024)
-                with contextlib.suppress(FileNotFoundError):
-                    part_path.unlink()
-        got = out_path.stat().st_size
-        if got != total:
-            with contextlib.suppress(FileNotFoundError):
-                out_path.unlink()
-            raise RuntimeError(f"Zusammengesetzte Datei unvollständig ({got}/{total} Bytes)")
-        with contextlib.suppress(FileNotFoundError):
-            meta_path.unlink()
-
     async def _download_hls(
-        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any = False,
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path,
     ) -> Path:
-        """Eigenständiger HLS-Downloader (m3u8 → parallele Segmente → media.ts).
-
-        Deutlich schneller als yt-dlp bei kleinen HLS-Fragmenten (z. B. xHamster) und
-        teilt sich über den Token-Bucket dasselbe globale Limit wie alle anderen Downloads.
-        """
+        """Eigenständiger HLS-Downloader (m3u8 → parallele Segmente → media.ts)."""
         try:
-            return await asyncio.to_thread(self._download_hls_sync, item, resolved, dl_dir, unlimited)
+            return await asyncio.to_thread(self._download_hls_sync, item, resolved, dl_dir)
         except PublisherStopped:
             raise
         except Exception as exc:
@@ -3410,10 +3027,10 @@ class StreamWorker:
                 ),
                 impersonate=True, label=resolved.label, referer=resolved.referer,
             )
-            return await self._download_ytdlp(item, fb, dl_dir, unlimited=unlimited)
+            return await self._download_ytdlp(item, fb, dl_dir)
 
     def _download_hls_sync(
-        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any,
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path,
     ) -> Path:
         import time as _time
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -3480,23 +3097,6 @@ class StreamWorker:
         lock = threading.Lock()
         state = {"done": 0, "bytes": 0, "last": 0.0}
         log.debug("[%s] HLS: %d Segmente von %s", self.name, total, resolved.url[:100])
-        # Resume: bereits vollständig geladene Segmente (aus einem verdrängten Lauf)
-        # wiederverwenden, sofern die Playlist dieselbe Segmentzahl hat.
-        hls_meta = dl_dir / "hls.resume.json"
-        hmeta = read_json(hls_meta, None)
-        if (not isinstance(hmeta, dict) or int(hmeta.get("total") or 0) != total
-                or str(hmeta.get("name") or "") != out_path.name):
-            for pat in ("hls-seg-*.ts", "hls-seg-*.ts.tmp"):
-                for p in dl_dir.glob(pat):
-                    with contextlib.suppress(FileNotFoundError):
-                        p.unlink()
-            with contextlib.suppress(FileNotFoundError):
-                out_path.unlink()
-            with contextlib.suppress(Exception):
-                atomic_write_json(hls_meta, {
-                    "version": 1, "total": total, "name": out_path.name,
-                })
-
         # Eine curl-Session pro Worker-Thread wiederverwenden (Keep-Alive/HTTP2):
         # vermeidet DNS-Auflösung + TLS-Handshake pro Segment und ist deutlich schneller.
         thread_local = threading.local()
@@ -3522,8 +3122,7 @@ class StreamWorker:
                         raise PublisherStopped("gestoppt")
                     if not chunk:
                         continue
-                    if not _is_unlimited(unlimited):
-                        DOWNLOAD_LIMITER.consume(len(chunk))
+                    DOWNLOAD_LIMITER.consume(len(chunk))
                     fh.write(chunk)
                     got += len(chunk)
             finally:
@@ -3532,27 +3131,22 @@ class StreamWorker:
             return got
 
         # Init-Segment (falls vorhanden, z. B. fMP4-HLS) zuerst laden
-        init_bytes = 0
         if init_url:
             with open(out_path, "wb") as fh:
-                init_bytes = write_stream(get_session(), init_url, fh)
+                write_stream(get_session(), init_url, fh)
 
         def fetch_seg(idx: int, url: str) -> tuple[int, Path]:
             part_path = dl_dir / f"hls-seg-{idx:05d}.ts"
-            tmp_path = dl_dir / f"hls-seg-{idx:05d}.ts.tmp"
-            if part_path.is_file() and part_path.stat().st_size >= 100:
-                return idx, part_path
             last_exc: Exception | None = None
             for attempt in range(6):
                 if abort.is_set() or _download_aborted(self):
                     raise PublisherStopped("gestoppt")
                 sess = get_session()
                 try:
-                    with open(tmp_path, "wb") as fh:
+                    with open(part_path, "wb") as fh:
                         got = write_stream(sess, url, fh)
                     if got < 100:
                         raise RuntimeError("Segment leer")
-                    os.replace(tmp_path, part_path)
                     with lock:
                         state["done"] += 1
                         state["bytes"] += got
@@ -3567,7 +3161,7 @@ class StreamWorker:
                 except Exception as exc:
                     last_exc = exc
                     with contextlib.suppress(FileNotFoundError):
-                        tmp_path.unlink()
+                        part_path.unlink()
                     old_sess = getattr(thread_local, "sess", None)
                     if old_sess is not None:
                         thread_local.sess = None
@@ -3611,18 +3205,15 @@ class StreamWorker:
         size = out_path.stat().st_size
         if size < 1024:
             raise RuntimeError("HLS-Download zu klein")
-        with contextlib.suppress(FileNotFoundError):
-            hls_meta.unlink()
         self._progress(item, f"Geladen ({human_bytes(size)})", size, size)
         return out_path
 
     async def _download_ytdlp(
-        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any = False,
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path,
     ) -> Path:
         quality = self.store.settings.get("video_quality", "best")
         fmt = resolved.format or adapters.default_ytdlp_format(quality)
-        is_unlimited = _is_unlimited(unlimited)
-        limit_bps = 0 if is_unlimited else DOWNLOAD_LIMITER.limit_bps()
+        limit_bps = DOWNLOAD_LIMITER.limit_bps()
         args = [
             "--no-playlist", "--no-progress", "--newline", "--no-warnings", "--no-mtime",
             # HLS-Fragmente (z. B. xHamster) sind klein und latenzbehaftet: mehrere
@@ -3720,9 +3311,6 @@ class StreamWorker:
             return json.loads(out.decode("utf-8", "replace"))
         except Exception as exc:
             raise RuntimeError(f"ffprobe-JSON ungültig: {exc}")
-
-    async def _measure_loudness(self, path: str | Path) -> tuple[float | None, float | None]:
-        return await measure_loudness(path)
 
     async def _loudness_gain_db(self, media_path: Path, label: str = "") -> float:
         return await loudness_gain_db(
@@ -3935,13 +3523,8 @@ async def _ffprobe_json_path(path: str | Path) -> dict[str, Any]:
 class _PreloadDownloader:
     """Reicht die Download-Methoden des StreamWorkers an einen eigenständigen Kontext weiter."""
 
-    PARALLEL_MIN_BYTES = StreamWorker.PARALLEL_MIN_BYTES
-    PARALLEL_MAX_PARTS = StreamWorker.PARALLEL_MAX_PARTS
-    PARALLEL_WORKERS = StreamWorker.PARALLEL_WORKERS
-    PART_TARGET_BYTES = StreamWorker.PART_TARGET_BYTES
     _download_http = StreamWorker._download_http
     _download_http_sync = StreamWorker._download_http_sync
-    _download_parallel = StreamWorker._download_parallel
     _download_hls = StreamWorker._download_hls
     _download_hls_sync = StreamWorker._download_hls_sync
     _download_ytdlp = StreamWorker._download_ytdlp
@@ -3957,13 +3540,13 @@ class _PreloadDownloader:
             self.progress_cb(item, detail, done, total)
 
     async def download(
-        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any = False,
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path,
     ) -> Path:
         if resolved.mode == "http":
-            return await self._download_http(item, resolved, dl_dir, unlimited=unlimited)
+            return await self._download_http(item, resolved, dl_dir)
         if resolved.mode == "hls":
-            return await self._download_hls(item, resolved, dl_dir, unlimited=unlimited)
-        return await self._download_ytdlp(item, resolved, dl_dir, unlimited=unlimited)
+            return await self._download_hls(item, resolved, dl_dir)
+        return await self._download_ytdlp(item, resolved, dl_dir)
 
 
 @dataclass
@@ -3982,11 +3565,9 @@ class PreloadEntry:
     size: int = 0
     error: str = ""
     resolved: ResolvedStream | None = None
-    unlimited: bool = False           # dynamisch: gerade das nächste Video → Download ohne Limit
     claimed: bool = False             # von einem Worker übernommen (Datei nicht abbrechen)
     in_use: bool = False              # von einem Worker ausgewählt/abgeholt (nicht abbrechen)
     processing: bool = False          # Download abgeschlossen, Prüfung/Normalisierung läuft
-    preserve_files: bool = False      # Teil-Download bei Abbruch behalten (Resume)
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
     done_event: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
@@ -4027,13 +3608,10 @@ class PreloadManager:
             log.exception("Vorrats-Manifest konnte nicht geladen werden")
             restored = 0
         if restored <= 0:
-            # Kein gültiges Manifest → leeren Vorrat starten, aber Teil-Downloads
-            # (Resume) im Rahmen der Aufräumregeln behalten.
             with contextlib.suppress(OSError):
                 PRELOAD_MANIFEST.unlink()
-            self._cleanup_unreferenced_preload_dirs()
-        else:
-            self._cleanup_unreferenced_preload_dirs()
+        self._cleanup_unreferenced_preload_dirs()
+        if restored > 0:
             log.info("Vorrat aus letztem Lauf wiederhergestellt: %d fertige Videos", restored)
         self._wake_event = asyncio.Event()
         self._started = True
@@ -4066,62 +3644,6 @@ class PreloadManager:
         self.kick()
 
     # ------------------------------------------------------------------ Vorrat über Neustarts
-    @staticmethod
-    def _partial_dir_stats(path: Path) -> tuple[int, float]:
-        """(Größe in Bytes, jüngste mtime) eines Teil-Download-Ordners."""
-        total = 0
-        newest = 0.0
-        try:
-            for f in path.rglob("*"):
-                if f.is_file():
-                    try:
-                        st = f.stat()
-                    except OSError:
-                        continue
-                    total += st.st_size
-                    if st.st_mtime > newest:
-                        newest = st.st_mtime
-        except OSError:
-            pass
-        return total, newest
-
-    def _prune_partial_downloads(self, keep_dirs: set[Path]) -> None:
-        """Alte/zu viele Teil-Downloads verwerfen; Budget und TTL begrenzen."""
-        if not PRELOAD_DIR.is_dir():
-            return
-        now = time.time()
-        partials: list[tuple[float, int, Path]] = []
-        try:
-            site_dirs = [d for d in PRELOAD_DIR.iterdir() if d.is_dir()]
-        except OSError:
-            return
-        for site_dir in site_dirs:
-            try:
-                subdirs = [d for d in site_dir.iterdir() if d.is_dir()]
-            except OSError:
-                continue
-            for sub in subdirs:
-                try:
-                    resolved = sub.resolve()
-                except OSError:
-                    continue
-                if resolved in keep_dirs:
-                    continue
-                if not _is_partial_preload_dir(sub):
-                    continue
-                size, mtime = self._partial_dir_stats(sub)
-                if mtime <= 0 or now - mtime > PARTIAL_TTL_SECONDS:
-                    shutil.rmtree(sub, ignore_errors=True)
-                    continue
-                partials.append((mtime, size, sub))
-        total = sum(size for _, size, _ in partials)
-        if total > PARTIAL_MAX_TOTAL_BYTES:
-            for _mtime, size, sub in sorted(partials, key=lambda x: x[0]):
-                if total <= PARTIAL_MAX_TOTAL_BYTES:
-                    break
-                shutil.rmtree(sub, ignore_errors=True)
-                total -= size
-
     def _cleanup_unreferenced_preload_dirs(self) -> None:
         keep = {
             Path(e.media_dir).resolve()
@@ -4138,20 +3660,16 @@ class PreloadManager:
             for sub in list(site_dir.iterdir()):
                 try:
                     if sub.is_dir():
-                        if sub.resolve() in keep or _is_partial_preload_dir(sub):
+                        if sub.resolve() in keep:
                             continue
                         shutil.rmtree(sub, ignore_errors=True)
-                    elif not any(Path(k).parent == site_dir.resolve() for k in keep):
+                    else:
                         sub.unlink()
                 except OSError:
                     continue
-        self._prune_partial_downloads(keep)
-        # Leere Seitenordner aufräumen
-        for site_dir in list(PRELOAD_DIR.iterdir()):
-            if site_dir.is_dir():
-                with contextlib.suppress(OSError):
-                    if not any(site_dir.iterdir()):
-                        site_dir.rmdir()
+            with contextlib.suppress(OSError):
+                if not any(site_dir.iterdir()):
+                    site_dir.rmdir()
 
     def _manifest_data(self) -> dict[str, Any]:
         ready_queues: dict[str, list[dict[str, Any]]] = {}
@@ -4340,19 +3858,6 @@ class PreloadManager:
         except Exception:
             return 2
 
-    def _pending_prepared_count(self) -> int:
-        """Bereits fertig vorbereitete Folgevideos in der Mix-Warteschlange (zählen mit)."""
-        worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
-        if worker is None or worker.kind != "mix":
-            return 0
-        try:
-            return sum(
-                1 for info in list(worker.pending_infos)
-                if not info.get("system") and not info.get("repeat_copy")
-            )
-        except Exception:
-            return 0
-
     def _pool_limit(self) -> int:
         """Wie viele zusätzliche Videos darf der Vorrat noch halten?"""
         # Der Vorrat hält immer die eingestellte Anzahl – zusätzlich zum gerade laufenden
@@ -4450,11 +3955,7 @@ class PreloadManager:
             shutil.rmtree(PRELOAD_DIR / site_id / safe, ignore_errors=True)
 
     def cleanup_played(self) -> None:
-        """Schon gespielte/verwaiste Preload-Dateien entfernen, ungespielten Vorrat behalten.
-
-        Teil-Downloads verdrängter Hintergrund-Downloads bleiben (bis TTL/Budget) zum
-        Fortsetzen liegen.
-        """
+        """Schon gespielte/verwaiste Preload-Dateien entfernen, ungespielten Vorrat behalten."""
         keep_dirs: set[Path] = set()
         for entry in list(self.entries.values()):
             if entry.state not in ("waiting", "preparing", "ready"):
@@ -4480,8 +3981,6 @@ class PreloadManager:
                     for sub in list(child.iterdir()):
                         if _is_kept(sub):
                             continue
-                        if sub.is_dir() and _is_partial_preload_dir(sub):
-                            continue
                         if sub.is_dir():
                             shutil.rmtree(sub, ignore_errors=True)
                         else:
@@ -4492,12 +3991,6 @@ class PreloadManager:
                         child.unlink()
             except OSError:
                 continue
-        self._prune_partial_downloads(keep_dirs)
-        for child in list(PRELOAD_DIR.iterdir()):
-            if child.is_dir():
-                with contextlib.suppress(OSError):
-                    if not any(child.iterdir()):
-                        child.rmdir()
 
     def _total_ready_bytes(self) -> int:
         return sum(e.size for e in self.entries.values() if e.state == "ready" and not e.claimed)
@@ -4611,26 +4104,6 @@ class PreloadManager:
                 entry.state = "waiting"
                 entry.detail = "Wartet …"
                 entry.task = None
-        # Das nächste fällige Video (vom Worker reserviert) darf einen laufenden
-        # Hintergrund-Download verdrängen, damit es nicht dahinter warten muss.
-        reserved_waiting = [
-            e for e in self.entries.values()
-            if e.in_use and not e.claimed and e.state == "waiting"
-        ]
-        if reserved_waiting:
-            for entry in list(self.entries.values()):
-                if (entry.state == "preparing" and not entry.processing and not entry.claimed
-                        and not entry.in_use and entry.task is not None and not entry.task.done()):
-                    log.info(
-                        "[preload] Nächstes fälliges Video wartet – verdränge Hintergrund-Download: %s",
-                        entry.item.title[:60],
-                    )
-                    with contextlib.suppress(Exception):
-                        self.scheduler.requeue_unplayed(entry.item)
-                    # Teil-Download behalten: beim späteren Wiederaufnehmen wird
-                    # per Range an der bereits geladenen Stelle fortgesetzt.
-                    self._abort_entry(entry, release=False, keep_partial=True)
-                    break
         # Downloads one-by-one in Playlist-/Rotationsreihenfolge: global läuft höchstens
         # ein aktiver Download gleichzeitig. Sobald dieser fertig geladen ist und nur
         # noch bearbeitet wird (processing), startet bereits der nächste Download –
@@ -4683,56 +4156,6 @@ class PreloadManager:
                         site_obj.get("slug", sid), entry.item.title[:70],
                     )
                 break
-        # Genau das nächste kommende Video (nur wenn kein fertiges Folgevideo in der
-        # Mix-Warteschlange liegt) lädt ohne Limit; alle weiteren Vorladungen gedrosselt.
-        self._assign_priority(plan)
-
-    def _assign_priority(self, plan: list[dict[str, Any]]) -> None:
-        """Markiert das nächste Video als unbegrenzt, alle anderen als gedrosselt."""
-        prev = {uid: e.unlimited for uid, e in self.entries.items()}
-        for entry in list(self.entries.values()):
-            if not entry.claimed:
-                entry.unlimited = False
-        if self._pending_prepared_count() > 0:
-            return
-        worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
-        prep_uid = getattr(worker, "_preparing_uid", None) if worker is not None and worker.kind == "mix" else None
-        if prep_uid:
-            # Der Producer bereitet gerade das nächste Video vor (auch wenn es aus der
-            # Vorrats-Warteschlange entnommen wurde): nur dieses lädt ohne Limit.
-            ent = self.entries.get(prep_uid)
-            if ent is not None and not ent.claimed and ent.state in ("waiting", "preparing"):
-                ent.unlimited = True
-                if not prev.get(ent.item.uid, False):
-                    site = self.store.get_site(ent.site_id) or {}
-                    log.info(
-                        "[preload:%s] Nächstes Video lädt ohne Limit: %s",
-                        site.get("slug", ent.site_id), ent.item.title[:70],
-                    )
-            return
-        queues_left = {sid: deque(q) for sid, q in self.queues.items()}
-        chosen: PreloadEntry | None = None
-        for site in plan:
-            sid = site["id"]
-            q = queues_left.get(sid)
-            if not q:
-                continue
-            while q:
-                cand = q.popleft()
-                if cand.claimed or cand.state not in ("waiting", "preparing", "ready"):
-                    continue
-                chosen = cand
-                break
-            if chosen is not None:
-                break
-        if chosen is not None:
-            chosen.unlimited = True
-            if not prev.get(chosen.item.uid, False):
-                site = self.store.get_site(chosen.site_id) or {}
-                log.info(
-                    "[preload:%s] Nächstes Video lädt ohne Limit: %s",
-                    site.get("slug", chosen.site_id), chosen.item.title[:70],
-                )
 
     # ------------------------------------------------------------------ Eintrag vorbereiten
     def _progress_cb(self, entry: PreloadEntry) -> Any:
@@ -4762,17 +4185,11 @@ class PreloadManager:
             resolved = await adapters.resolve(site, item, self.store.settings)
             if entry.stop_event.is_set():
                 raise PublisherStopped("gestoppt")
-            # Ordner nicht mehr blind löschen: evtl. vorhandene Teil-Downloads
-            # eines verdrängten Laufs werden vom Downloader fortgesetzt.
+            shutil.rmtree(dl_dir, ignore_errors=True)
             dl_dir.mkdir(parents=True, exist_ok=True)
-            marker = dl_dir / PARTIAL_MARKER
-            with contextlib.suppress(OSError):
-                marker.touch()
-            media_path = await downloader.download(item, resolved, dl_dir, unlimited=lambda: entry.unlimited)
+            media_path = await downloader.download(item, resolved, dl_dir)
             if entry.stop_event.is_set():
                 raise PublisherStopped("gestoppt")
-            with contextlib.suppress(OSError):
-                marker.unlink()
             # Download abgeschlossen: Ab hier läuft nur noch Prüfung/Normalisierung.
             # Der Planer darf für dieselbe Seite sofort den nächsten Download starten.
             entry.processing = True
@@ -4903,10 +4320,7 @@ class PreloadManager:
         except asyncio.CancelledError:
             entry.state = "failed"
             entry.error = "abgebrochen"
-            self._cleanup_entry(
-                entry, remove_from_dict=True, release=not entry.preserve_files,
-                keep_partial=entry.preserve_files,
-            )
+            self._cleanup_entry(entry, remove_from_dict=True, release=True)
             raise
         except (VideoTooShort, VideoTooLong) as exc:
             msg = str(exc)
@@ -4918,29 +4332,16 @@ class PreloadManager:
             kind = "zu lang" if isinstance(exc, VideoTooLong) else "zu kurz"
             log.info("[preload:%s] Übersprungen (%s): %s – %s", slug, kind, item.title[:60], msg)
         except Exception as exc:
-            if entry.preserve_files:
-                # Verdrängter Hintergrund-Download: Teil-Dateien fürs spätere
-                # Fortsetzen behalten, nicht als Fehler des Videos werten.
-                entry.state = "failed"
-                entry.error = "abgebrochen"
-                self._cleanup_entry(
-                    entry, remove_from_dict=True, release=False, keep_partial=True,
-                )
-                log.debug(
-                    "[preload:%s] Download verdrängt – Teil-Download bleibt erhalten: %s",
-                    slug, item.title[:60],
-                )
+            msg = str(exc) or exc.__class__.__name__
+            entry.state = "failed"
+            entry.error = msg
+            entry.detail = msg
+            self.scheduler.mark_failed(item, msg)
+            self._cleanup_entry(entry, remove_from_dict=True, release=False)
+            if any(k in msg for k in ("verlinkt auf", "nicht abspielbar", "Paywall")):
+                log.debug("[preload:%s] Übersprungen (%s): %s", slug, item.title[:50], msg)
             else:
-                msg = str(exc) or exc.__class__.__name__
-                entry.state = "failed"
-                entry.error = msg
-                entry.detail = msg
-                self.scheduler.mark_failed(item, msg)
-                self._cleanup_entry(entry, remove_from_dict=True, release=False)
-                if any(k in msg for k in ("verlinkt auf", "nicht abspielbar", "Paywall")):
-                    log.debug("[preload:%s] Übersprungen (%s): %s", slug, item.title[:50], msg)
-                else:
-                    log.warning("[preload:%s] Übersprungen (%s): %s", slug, item.title[:60], msg)
+                log.warning("[preload:%s] Übersprungen (%s): %s", slug, item.title[:60], msg)
         finally:
             entry.done_event.set()
             self._wake(entry.site_id)
@@ -4948,9 +4349,7 @@ class PreloadManager:
     # ------------------------------------------------------------------ Aufräumen
     def _cleanup_entry(
         self, entry: PreloadEntry, remove_from_dict: bool = False, release: bool = False,
-        keep_partial: bool = False,
     ) -> None:
-        entry.unlimited = False
         entry.stop_event.set()
         if release:
             self.scheduler.release(entry.item.uid)
@@ -4964,19 +4363,18 @@ class PreloadManager:
                 dq.remove(entry)
         if remove_from_dict and self.entries.get(entry.item.uid) is entry:
             self.entries.pop(entry.item.uid, None)
-        if entry.media_dir and not keep_partial:
+        if entry.media_dir:
             shutil.rmtree(entry.media_dir, ignore_errors=True)
         entry.media_path = ""
         entry.size = 0
 
-    def _abort_entry(self, entry: PreloadEntry, release: bool = True, keep_partial: bool = False) -> None:
+    def _abort_entry(self, entry: PreloadEntry, release: bool = True) -> None:
         if entry.claimed:
             return
-        entry.preserve_files = bool(keep_partial)
         entry.stop_event.set()
         if entry.task is not None and not entry.task.done() and entry.task is not asyncio.current_task():
             entry.task.cancel()
-        self._cleanup_entry(entry, remove_from_dict=True, release=release, keep_partial=keep_partial)
+        self._cleanup_entry(entry, remove_from_dict=True, release=release)
         entry.state = "failed"
         entry.error = "zurückgesetzt"
         entry.done_event.set()
@@ -5212,7 +4610,6 @@ class WorkerManager:
         self._last_list_refresh = time.monotonic()
         self._slate: tuple[Path, float, float] | None = None
         self._slate_lock = asyncio.Lock()
-        self._last_config_paths: set[str] = set()
         self._thumb_gc_at: float = 0.0
         self._mix_idle_task: asyncio.Task | None = None
         self._mix_idle_since: float | None = None
@@ -5445,9 +4842,6 @@ class WorkerManager:
             return item
         return await self.scheduler.pick_for_site(site)
 
-    def rtsp_local_url(self, name: str) -> str:
-        return f"{RTSP_LOCAL_BASE}/{name}"
-
     # ------------------------------------------------------------------ MediaMTX-Pfade
     def _live_path_cfg(self) -> dict[str, Any]:
         """Dauerhaft aktiver Publisher-Pfad (Mix-Kanal, kein On-Demand)."""
@@ -5495,7 +4889,6 @@ class WorkerManager:
         for name in existing:
             if name.startswith(SITE_PATH_PREFIX) and name not in desired:
                 await self.mtx.delete_path(name)
-        self._last_config_paths = set(desired)
         self._deferred_path_cfgs.clear()
 
     async def _active_paths(self) -> set[str]:
@@ -5765,8 +5158,7 @@ class WorkerManager:
     async def _mix_idle_watch(self) -> None:
         """Stoppt den Mix im On-Demand-Modus nach dem konfigurierten Nachlauf ohne Zuschauer.
 
-        Nötig, weil HLS-Zugriffe (Player) den MediaMTX-runOnDemand-Helfer nicht immer starten;
-        RTSP-Zugriffe werden zusätzlich vom MediaMTX-Helfer überwacht.
+        RTSP-Zugriffe werden zusätzlich vom MediaMTX-runOnDemand-Helfer überwacht.
         """
         try:
             while True:
@@ -5911,64 +5303,6 @@ class WorkerManager:
         if stopped and path == MIX_STREAM:
             self._next_start.pop(MIX_STREAM, None)
         return stopped
-
-    async def restart_stream(self, name: str) -> bool:
-        """Aktuellen Stream neu starten (Mix oder Seitenkanal)."""
-        async with self._lock:
-            worker = self.workers.get(name)
-            if worker is not None:
-                await self._stop_locked(worker)
-            if name == MIX_STREAM:
-                if not self.store.settings.get("mix_enabled", True):
-                    return False
-                mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
-                if mix_on_demand and worker is None:
-                    # Im On-Demand-Modus startet der Mix nur bei einem Zugriff.
-                    return False
-                self._next_start.pop(MIX_STREAM, None)
-                self._start_locked(MIX_STREAM, "mix", None, on_demand=mix_on_demand)
-                if mix_on_demand:
-                    self.preloader.kick()
-                return True
-            site = self.store.get_site_by_path(name)
-            if site and site.get("enabled", True):
-                self._next_start.pop(name, None)
-                self._start_locked(name, "site", site["id"], on_demand=True)
-                return True
-            return False
-
-    async def skip_to_next_site(self) -> dict[str, Any]:
-        """Mix-Kanal auf die nächste aktivierte Seite umschalten – ohne den Publisher/Stream zu trennen."""
-        async with self._lock:
-            sites = self.store.enabled_sites()
-            if len(sites) <= 1:
-                return {"ok": False, "detail": "Mindestens zwei aktivierte Seiten nötig."}
-            order = [s["id"] for s in sites]
-            worker = self.workers.get(MIX_STREAM)
-            current_id = None
-            if worker is not None:
-                current_id = worker.mix_site_id or (worker.state.get("cycle") or {}).get("current_site_id")
-            if current_id not in order:
-                current_id = order[0]
-            next_id = self.next_rotation_site(order, current_id)
-            next_site = self.store.get_site(next_id) or {}
-            mix_on_demand = bool(self.store.settings.get("mix_on_demand", True))
-            if mix_on_demand and (worker is None or not worker.is_running()):
-                return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht (On-Demand)."}
-            if worker is not None and worker.is_running():
-                # Sanft umschalten: RTSP-Publisher bleibt verbunden, Zuschauer (z. B. VLC) müssen
-                # nicht neu verbinden.
-                worker.request_next_site(next_id)
-                return {
-                    "ok": True, "next_site_id": next_id,
-                    "next_site_name": next_site.get("name", next_id), "seamless": True,
-                }
-            # Mix läuft gerade nicht (z. B. Neustart): neu starten.
-            await self._stop_locked(worker)
-            self._next_start.pop(MIX_STREAM, None)
-            if self.store.settings.get("mix_enabled", True):
-                self._start_locked(MIX_STREAM, "mix", None, on_demand=mix_on_demand, start_site_id=next_id)
-            return {"ok": True, "next_site_id": next_id, "next_site_name": next_site.get("name", next_id)}
 
     async def skip_to_next_video(self) -> dict[str, Any]:
         """Im Mix-Kanal das aktuelle Video überspringen (Stream bleibt verbunden).
@@ -6117,105 +5451,104 @@ class WorkerManager:
     def _play_upcoming_locked(self, uid: str) -> dict[str, Any]:
         """Playlist-Ziel setzen: davor liegende Einträge werden übersprungen bzw.
         noch nicht fertige Einträge weiter unten wieder eingereiht."""
-        if True:
-            worker = self.workers.get(MIX_STREAM)
-            if worker is None or not worker.is_running():
-                return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
-            if not uid:
-                return {"ok": False, "detail": "Kein Video ausgewählt."}
-            preload = self.preloader
-            pending_segs = [
-                seg for seg in worker._queued_segments()
-                if not seg.info.get("system") and not seg.info.get("repeat_copy")
-            ]
-            prep_uid = worker._preparing_uid
-            prep_entry = preload.entries.get(prep_uid) if prep_uid else None
-            entries = preload.upcoming_entries()
-            seq: list[tuple[str, str, Any, str]] = []
-            for seg in pending_segs:
-                seq.append(("queued", seg.uid, seg, str(seg.info.get("site_id") or "")))
-            if prep_uid:
-                sid = prep_entry.site_id if prep_entry is not None else str(
-                    (worker.state.get("prefetch") or {}).get("site_id") or ""
-                )
-                seq.append(("preparing", prep_uid, prep_entry, sid))
-            for ent in entries:
-                seq.append(("preload", ent.item.uid, ent, ent.site_id))
-            idx = next((i for i, item in enumerate(seq) if item[1] == uid), None)
-            if idx is None:
-                return {"ok": False, "detail": "Video ist nicht mehr in der Playlist."}
-            kind, _, target, _ = seq[idx]
-            if kind == "queued":
-                seg = target
-                if seg is None or not worker.request_play_queued(uid):
-                    return {"ok": False, "detail": "Wechsel gerade nicht möglich."}
-                return {
-                    "ok": True, "uid": uid, "title": seg.info.get("title", ""),
-                    "site_name": seg.info.get("site_name", ""), "immediate": True,
-                }
-            if target is None or target.state != "ready":
-                return {"ok": False, "detail": "Video ist noch nicht fertig bearbeitet."}
-            target_site = target.site_id
-            site_obj = self.store.get_site(target_site)
-            if site_obj is None or not site_obj.get("enabled", True):
-                return {"ok": False, "detail": "Seite nicht verfügbar."}
-            limit = self.store.videos_before_site_switch()
-            # Einträge vor dem Ziel: noch nicht fertige Videos weiter unten einreihen,
-            # fertige Einträge (manuelle Auswahl eines späteren Videos) überspringen.
-            deferred_same = 0
-            for kind2, u2, obj2, sid2 in seq[:idx]:
-                if kind2 == "preparing":
-                    # Das alte Vorbereitungsvideo wird beim Sprung weiter unten eingereiht.
-                    if sid2 == target_site and u2 != uid:
-                        deferred_same += 1
-                    continue
-                if kind2 == "preload" and obj2 is not None:
-                    if obj2.state != "ready":
-                        if sid2 == target_site:
-                            deferred_same += 1
-                        preload.defer_uid(u2)
-                    else:
-                        preload.discard_uid(u2)
-            # Rotationsposition für das Ziel und die Folge-Einträge bestimmen.
-            k_same = 0
-            seen_other = False
-            for _kind2, _u2, _obj2, sid2 in seq[idx:]:
-                if sid2 == target_site:
-                    k_same += 1
-                else:
-                    seen_other = True
-                    break
-            remaining_same = k_same + deferred_same
-            count_before = max(0, limit - remaining_same) if seen_other else 0
-            count_before = min(count_before, limit - 1)
-            if kind == "preparing":
-                # Ziel wird bereits vorbereitet: Rotationszustand beibehalten;
-                # wartende Segmente davor wurden beim Sprung verworfen.
-                worker._jump_site_id = None
-                worker._jump_site_count = None
-            else:
-                # Einträge derselben Seite vor dem Ziel aus der Warteschlange entfernen,
-                # damit das Ziel als nächstes gepickt wird.
-                q = preload.queues.get(target_site)
-                if q is not None:
-                    for ent in list(q):
-                        if ent is target:
-                            break
-                        if not ent.in_use and not ent.claimed:
-                            preload.defer_uid(ent.item.uid)
-                worker._jump_site_id = target_site
-                worker._jump_site_count = count_before
-                worker.mix_site_id = target_site
-                worker.mix_videos_on_site = count_before
-            if not worker.request_play_preloaded(uid):
+        worker = self.workers.get(MIX_STREAM)
+        if worker is None or not worker.is_running():
+            return {"ok": False, "detail": "Mix-Kanal läuft gerade nicht."}
+        if not uid:
+            return {"ok": False, "detail": "Kein Video ausgewählt."}
+        preload = self.preloader
+        pending_segs = [
+            seg for seg in worker._queued_segments()
+            if not seg.info.get("system") and not seg.info.get("repeat_copy")
+        ]
+        prep_uid = worker._preparing_uid
+        prep_entry = preload.entries.get(prep_uid) if prep_uid else None
+        entries = preload.upcoming_entries()
+        seq: list[tuple[str, str, Any, str]] = []
+        for seg in pending_segs:
+            seq.append(("queued", seg.uid, seg, str(seg.info.get("site_id") or "")))
+        if prep_uid:
+            sid = prep_entry.site_id if prep_entry is not None else str(
+                (worker.state.get("prefetch") or {}).get("site_id") or ""
+            )
+            seq.append(("preparing", prep_uid, prep_entry, sid))
+        for ent in entries:
+            seq.append(("preload", ent.item.uid, ent, ent.site_id))
+        idx = next((i for i, item in enumerate(seq) if item[1] == uid), None)
+        if idx is None:
+            return {"ok": False, "detail": "Video ist nicht mehr in der Playlist."}
+        kind, _, target, _ = seq[idx]
+        if kind == "queued":
+            seg = target
+            if seg is None or not worker.request_play_queued(uid):
                 return {"ok": False, "detail": "Wechsel gerade nicht möglich."}
-            self.kick()
-            site_name = str(site_obj.get("name") or target.item.site_name)
-            log.info("[mix] Playlist-Auswahl: %s – %s", site_name, target.item.title[:70])
             return {
-                "ok": True, "uid": uid, "title": target.item.title,
-                "site_name": site_name, "immediate": False,
+                "ok": True, "uid": uid, "title": seg.info.get("title", ""),
+                "site_name": seg.info.get("site_name", ""), "immediate": True,
             }
+        if target is None or target.state != "ready":
+            return {"ok": False, "detail": "Video ist noch nicht fertig bearbeitet."}
+        target_site = target.site_id
+        site_obj = self.store.get_site(target_site)
+        if site_obj is None or not site_obj.get("enabled", True):
+            return {"ok": False, "detail": "Seite nicht verfügbar."}
+        limit = self.store.videos_before_site_switch()
+        # Einträge vor dem Ziel: noch nicht fertige Videos weiter unten einreihen,
+        # fertige Einträge (manuelle Auswahl eines späteren Videos) überspringen.
+        deferred_same = 0
+        for kind2, u2, obj2, sid2 in seq[:idx]:
+            if kind2 == "preparing":
+                # Das alte Vorbereitungsvideo wird beim Sprung weiter unten eingereiht.
+                if sid2 == target_site and u2 != uid:
+                    deferred_same += 1
+                continue
+            if kind2 == "preload" and obj2 is not None:
+                if obj2.state != "ready":
+                    if sid2 == target_site:
+                        deferred_same += 1
+                    preload.defer_uid(u2)
+                else:
+                    preload.discard_uid(u2)
+        # Rotationsposition für das Ziel und die Folge-Einträge bestimmen.
+        k_same = 0
+        seen_other = False
+        for _kind2, _u2, _obj2, sid2 in seq[idx:]:
+            if sid2 == target_site:
+                k_same += 1
+            else:
+                seen_other = True
+                break
+        remaining_same = k_same + deferred_same
+        count_before = max(0, limit - remaining_same) if seen_other else 0
+        count_before = min(count_before, limit - 1)
+        if kind == "preparing":
+            # Ziel wird bereits vorbereitet: Rotationszustand beibehalten;
+            # wartende Segmente davor wurden beim Sprung verworfen.
+            worker._jump_site_id = None
+            worker._jump_site_count = None
+        else:
+            # Einträge derselben Seite vor dem Ziel aus der Warteschlange entfernen,
+            # damit das Ziel als nächstes gepickt wird.
+            q = preload.queues.get(target_site)
+            if q is not None:
+                for ent in list(q):
+                    if ent is target:
+                        break
+                    if not ent.in_use and not ent.claimed:
+                        preload.defer_uid(ent.item.uid)
+            worker._jump_site_id = target_site
+            worker._jump_site_count = count_before
+            worker.mix_site_id = target_site
+            worker.mix_videos_on_site = count_before
+        if not worker.request_play_preloaded(uid):
+            return {"ok": False, "detail": "Wechsel gerade nicht möglich."}
+        self.kick()
+        site_name = str(site_obj.get("name") or target.item.site_name)
+        log.info("[mix] Playlist-Auswahl: %s – %s", site_name, target.item.title[:70])
+        return {
+            "ok": True, "uid": uid, "title": target.item.title,
+            "site_name": site_name, "immediate": False,
+        }
 
     async def skip_upcoming(self, uid: str) -> dict[str, Any]:
         """Video aus der Playlist entfernen und als gespielt merken (kommt so schnell nicht wieder)."""
@@ -6295,12 +5628,6 @@ class WorkerManager:
     def worker_running(self, name: str) -> bool:
         worker = self.workers.get(name)
         return bool(worker and worker.is_running())
-
-    async def refresh_playlists(self) -> None:
-        self._last_list_refresh = time.monotonic()
-        await self.scheduler.reset_all()
-        self.preloader.reset_all()
-        self.kick()
 
     def force_list_refresh(self) -> None:
         """Beim nächsten Durchlauf der Refresh-Schleife sofort alle Listen neu laden."""

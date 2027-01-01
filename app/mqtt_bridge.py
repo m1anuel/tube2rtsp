@@ -163,7 +163,7 @@ class MqttBridge:
         log.info("MQTT beendet")
 
     # ------------------------------------------------------------------ paho-Callbacks (Netzwerk-Thread)
-    def _on_connect(self, client: Any, userdata: Any, flags: Any, reason_code: Any, properties: Any = None) -> None:
+    def _on_connect(self, client: Any, _userdata: Any, _flags: Any, reason_code: Any, _properties: Any = None) -> None:
         ok = reason_code == 0
         if not ok and hasattr(reason_code, "is_failure"):
             ok = not bool(reason_code.is_failure)
@@ -179,14 +179,14 @@ class MqttBridge:
         with contextlib.suppress(Exception):
             client.subscribe(self._command_topic, qos=1)
 
-    def _on_disconnect(self, client: Any, userdata: Any, disconnect_flags: Any = None,
-                       reason_code: Any = None, properties: Any = None) -> None:
+    def _on_disconnect(self, client: Any, _userdata: Any, _disconnect_flags: Any = None,
+                       reason_code: Any = None, _properties: Any = None) -> None:
         was = self._connected
         self._connected = False
         if was and self._active:
             log.warning("MQTT: Verbindung getrennt (%s) – paho verbindet automatisch neu", reason_code)
 
-    def _on_message(self, client: Any, userdata: Any, msg: Any) -> None:
+    def _on_message(self, client: Any, _userdata: Any, msg: Any) -> None:
         topic = str(getattr(msg, "topic", ""))
         if topic != self._command_topic:
             return
@@ -314,12 +314,6 @@ class MqttBridge:
             topic = f"{self.discovery_prefix}/{component}/{object_id}/config"
             with contextlib.suppress(Exception):
                 client.publish(topic, _json(cfg), qos=1, retain=True)
-
-    def publish_now(self, status: dict[str, Any] | None = None) -> None:
-        """Sofort veröffentlichen (z. B. nach Befehlen); sonst erledigt das der Poll-Loop."""
-        self._force_publish = True
-        if status is not None:
-            self._publish_from_status(status)
 
     def _publish_from_status(self, status: dict[str, Any]) -> None:
         mix = status.get("mix") or {}

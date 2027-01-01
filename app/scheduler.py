@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import adapters
-from .adapters import AdapterError, VideoItem
+from .adapters import VideoItem
 from .config import HISTORY_FILE, ConfigStore
 from .util import atomic_write_json, read_json
 
@@ -74,7 +74,6 @@ class SiteRuntime:
     next_page: int = 1
     last_refresh: float = 0.0
     last_error: str = ""
-    last_success: float = 0.0
     picks: int = 0
 
 
@@ -259,7 +258,6 @@ class PlaylistManager:
                     rt.seen += 1
                 rt.next_page = 2 if items else 1
                 rt.last_refresh = now
-                rt.last_success = now
                 rt.last_error = ""
                 count += 1
                 log.info(
@@ -364,20 +362,6 @@ class PlaylistManager:
     def release_many(self, uids: set[str] | list[str]) -> None:
         for uid in list(uids):
             self.in_use.discard(uid)
-
-    def mark_played(self, item: VideoItem) -> None:
-        rt = self.runtime(item.site_id)
-        now = time.time()
-        rt.history[item.id] = now
-        rt.history.move_to_end(item.id)
-        self._trim_history(rt)
-        key = self._title_key(item.title) or self._taken_titles.pop(item.uid, "")
-        self._taken_titles.pop(item.uid, None)
-        self._remember_title(key, now)
-        rt.failed.pop(item.id, None)
-        rt.picks += 1
-        self.in_use.discard(item.uid)
-        self._save_history()
 
     def mark_played_uid(self, uid: str) -> bool:
         """Video anhand seiner uid (site_id:video_id) als gespielt merken."""
@@ -502,7 +486,6 @@ class PlaylistManager:
                     await asyncio.sleep(0.5)
                     continue
                 pages_fetched += 1
-                rt.last_success = time.time()
                 rt.last_error = ""
                 if not items:
                     if page <= 1:

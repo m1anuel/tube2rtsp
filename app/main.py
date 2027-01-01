@@ -5,7 +5,6 @@ import contextlib
 import logging
 import os
 import re
-import shutil
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,12 +17,11 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import adapters
-from .adapters import ADAPTER_INFO, ADAPTER_ORDER, HTML_TEMPLATES, AdapterError
+from .adapters import ADAPTER_INFO, ADAPTER_ORDER, HTML_TEMPLATES
 from .config import (
     CACHE_DIR,
     CONFIG_DIR,
     DEFAULT_SETTINGS,
-    QUALITY_CHOICES,
     SITE_PATH_PREFIX,
     SLUG_RE,
     ConfigStore,
@@ -40,13 +38,13 @@ from .playout import (
 )
 from .mqtt_bridge import MqttBridge
 from .scheduler import PlaylistManager
-from .util import clamp_int, setup_logging, slugify
+from .util import setup_logging, slugify
 
 RING = setup_logging()
 log = logging.getLogger("tube2rtsp.main")
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.56"
+APP_VERSION = "1.45.57"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 
@@ -198,7 +196,6 @@ def normalize_site_payload(draft: dict[str, Any], existing: dict[str, Any] | Non
             detail="Slug: nur Kleinbuchstaben, Ziffern und Bindestriche (max. 31 Zeichen, beginnend mit Buchstabe/Ziffer).",
         )
     slug = slug_in or slugify(name)
-    count = clamp_int(draft.get("count_before_switch", 3), 1, 999, 3)
     enabled = bool(draft.get("enabled", True))
     temp = {
         "id": (existing or {}).get("id") or "draft",
@@ -207,7 +204,6 @@ def normalize_site_payload(draft: dict[str, Any], existing: dict[str, Any] | Non
         "adapter": adapter,
         "base_url": base_url,
         "sort": str(draft.get("sort") or "").strip(),
-        "count_before_switch": count,
         "enabled": enabled,
         "config": config,
     }
@@ -229,7 +225,6 @@ def normalize_site_payload(draft: dict[str, Any], existing: dict[str, Any] | Non
         "enabled": enabled,
         "base_url": base_url,
         "sort": sort,
-        "count_before_switch": count,
         "config": config,
     }
 
@@ -249,7 +244,6 @@ def _site_public_basic(site: dict[str, Any]) -> dict[str, Any]:
         "enabled": site["enabled"],
         "base_url": site["base_url"],
         "sort": site["sort"],
-        "count_before_switch": site["count_before_switch"],
         "order": site["order"],
         "config": site["config"],
         "path": site_path(site),

@@ -19,7 +19,7 @@ API = os.environ.get("APP_INTERNAL_URL", "http://127.0.0.1:8080").rstrip("/")
 _STOP = False
 
 
-def _handler(signum, frame):  # noqa: ARG001
+def _handler(_signum, _frame):
     global _STOP
     _STOP = True
 

@@ -17,8 +17,8 @@ preloading, and logs.
 - **Web UI** at `http://<host>:<web-port>/`: add, edit, remove, reorder, enable, and test sites;
   choose sort orders and videos per site; view live status and logs. Available in German and
   English via the flag switcher in the top bar (choice is stored in the browser).
-- **Background preload and pre-testing**: upcoming videos are resolved, downloaded, and
-  validated in advance, so playback can start from a ready pool after a short remux.
+- **Background preload and pre-testing**: upcoming videos are resolved, downloaded one at a
+  time, and validated in advance, so playback can start from a ready pool.
 - **No preconfigured sites**: a fresh installation starts with an empty site list.
 
 ## Deployment
@@ -98,8 +98,8 @@ sort order, and description.
 | Minimum video duration | Skip videos shorter than this many minutes (0 disables the filter) |
 | Volume level (relative to YouTube) | All videos are normalized to the same loudness; this value shifts all of them together in dB (-20 to +20 in 0.5 steps). 0 dB = YouTube level, positive = louder, negative = quieter. Changing it rebuilds the preload pool with the new level. |
 | Site rotation | Order = cycle through enabled sites in list order; Random = pick a random other enabled site after each site switch |
-| Preload count | Total upcoming videos prepared in advance (finished videos already waiting in the mix queue count toward this total; nothing extra is downloaded once the configured number is ready); zero disables preloading |
-| Max download speed | Global download limit in Mbit/s across preload and playback downloads (0 = unlimited); the next video to be played always loads without limit, further preloads are throttled |
+| Preload count | Upcoming videos prepared in advance; downloads run one at a time in playback order. Zero disables preloading |
+| Max download speed | Global download limit in Mbit/s across preload and playback downloads (0 = unlimited) |
 | Mix channel enabled | Make the mix channel available |
 | Mix channel on-demand | Start the mix only on RTSP access and stop it after the grace period without viewers |
 | On-demand grace period (mix + site channels) | How long on-demand streams (mix and per-site channels) keep running without viewers before stopping, in minutes with 5-minute steps (default 5, range 5–1440) |

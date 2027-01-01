@@ -118,12 +118,3 @@ def clamp_int(value: Any, lo: int, hi: int, default: int) -> int:
     except Exception:
         return default
     return max(lo, min(hi, v))
-
-
-def which_or_die(name: str) -> str:
-    import shutil
-
-    path = shutil.which(name)
-    if not path:
-        raise RuntimeError(f"Benötigtes Programm nicht gefunden: {name}")
-    return path

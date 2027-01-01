@@ -5,7 +5,6 @@ import copy
 import logging
 import os
 import re
-import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -205,7 +204,6 @@ class ConfigStore:
             "enabled": bool(raw.get("enabled", True)),
             "base_url": str(raw.get("base_url") or "").strip().rstrip("/"),
             "sort": str(raw.get("sort") or "").strip(),
-            "count_before_switch": clamp_int(raw.get("count_before_switch", 3), 1, 999, 3),
             "order": clamp_int(raw.get("order", 0), 0, 100000, 0),
             "config": raw.get("config") if isinstance(raw.get("config"), dict) else {},
         }
@@ -243,7 +241,7 @@ class ConfigStore:
         if not site:
             raise KeyError("Seite nicht gefunden")
         old_slug = site["slug"]
-        for key in ("name", "slug", "adapter", "enabled", "base_url", "sort", "count_before_switch", "config"):
+        for key in ("name", "slug", "adapter", "enabled", "base_url", "sort", "config"):
             if key in patch:
                 site[key] = patch[key]
         # Sauber nachreinigen, ohne die ID zu verlieren
@@ -298,9 +296,3 @@ class ConfigStore:
             s["order"] = i
         self.data["sites"] = ordered
 
-    # ------------------------------------------------------------------ Export
-    def public_snapshot(self) -> dict[str, Any]:
-        return copy.deepcopy({"settings": self.settings, "sites": self.sorted_sites()})
-
-    def now(self) -> float:
-        return time.time()

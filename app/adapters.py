@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-import httpx
 from bs4 import BeautifulSoup
 from curl_cffi import requests as curl_requests
 
@@ -43,8 +42,6 @@ BASE_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9,de;q=0.8",
     "Upgrade-Insecure-Requests": "1",
 }
-DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=15.0)
-
 
 class AdapterError(Exception):
     pass
