@@ -131,14 +131,31 @@ class ConfigStore:
             self.save()
             log.info("Neue Konfiguration angelegt: %s", self.config_file)
             return
+        raw_settings = raw.get("settings")
+        raw_sites = raw.get("sites")
         self.data = {
-            "settings": _clean_settings(raw.get("settings")),
-            "sites": [self._clean_site(s) for s in raw.get("sites", []) if isinstance(s, dict)],
+            "settings": _clean_settings(raw_settings),
+            "sites": [self._clean_site(s) for s in (raw_sites or []) if isinstance(s, dict)],
         }
         # Reihenfolge normalisieren
         for i, site in enumerate(self.sorted_sites(), start=1):
             site["order"] = i
         self.data["sites"].sort(key=lambda s: s["order"])
+        # Veraltete/entfernte Felder (z. B. aus älteren Versionen) einmalig bereinigen.
+        stale = False
+        if isinstance(raw_settings, dict) and any(k not in self.data["settings"] for k in raw_settings):
+            stale = True
+        if isinstance(raw_sites, list):
+            allowed_site_keys = {
+                "id", "name", "slug", "adapter", "enabled", "base_url", "sort", "order", "config",
+            }
+            for rs in raw_sites:
+                if isinstance(rs, dict) and any(k not in allowed_site_keys for k in rs):
+                    stale = True
+                    break
+        if stale:
+            self.save()
+            log.info("Konfiguration von veralteten Feldern bereinigt: %s", self.config_file)
 
     def save(self) -> None:
         atomic_write_json(self.config_file, self.data)

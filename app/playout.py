@@ -369,6 +369,7 @@ class _ThrottleProxyHandler(socketserver.BaseRequestHandler):
 
     def handle(self) -> None:
         client = self.request
+        unlimited = getattr(self.server, "unlimited", None)
         client.settimeout(300)
         try:
             buf = b""
@@ -394,7 +395,7 @@ class _ThrottleProxyHandler(socketserver.BaseRequestHandler):
                 client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 if rest:
                     remote.sendall(rest)
-                self._relay(client, remote)
+                self._relay(client, remote, unlimited)
                 return
             # Einfacher HTTP-Proxy (kein CONNECT): absolute URI in Ursprungsform umschreiben
             if not target.lower().startswith("http://"):
@@ -415,7 +416,7 @@ class _ThrottleProxyHandler(socketserver.BaseRequestHandler):
                     continue
                 out_lines.append(ln)
             remote.sendall(b"\r\n".join(out_lines) + b"\r\n\r\n" + rest)
-            self._relay(client, remote)
+            self._relay(client, remote, unlimited)
         except Exception:
             pass
         finally:
@@ -423,7 +424,7 @@ class _ThrottleProxyHandler(socketserver.BaseRequestHandler):
                 client.close()
 
     @staticmethod
-    def _relay(client: socket.socket, remote: socket.socket) -> None:
+    def _relay(client: socket.socket, remote: socket.socket, unlimited: Any = None) -> None:
         done = threading.Event()
 
         def forward(src: socket.socket, dst: socket.socket, throttle: bool) -> None:
@@ -432,7 +433,7 @@ class _ThrottleProxyHandler(socketserver.BaseRequestHandler):
                     data = src.recv(65536)
                     if not data:
                         break
-                    if throttle:
+                    if throttle and not _is_unlimited(unlimited):
                         DOWNLOAD_LIMITER.consume(len(data))
                     dst.sendall(data)
             except Exception:
@@ -464,23 +465,21 @@ class _ThrottleProxyServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     request_queue_size = 128
 
 
-_THROTTLE_PROXY_LOCK = threading.Lock()
-_THROTTLE_PROXY_PORT = 0
+def _start_ytdlp_proxy(unlimited: Any) -> tuple[_ThrottleProxyServer, int]:
+    """Eigenen lokalen Drossel-Proxy für einen yt-dlp-Download starten.
 
-
-def throttle_proxy_port() -> int:
-    """Lokalen Drossel-Proxy starten (einmalig) und seinen Port zurückgeben."""
-    global _THROTTLE_PROXY_PORT
-    with _THROTTLE_PROXY_LOCK:
-        if _THROTTLE_PROXY_PORT <= 0:
-            srv = _ThrottleProxyServer(("127.0.0.1", 0), _ThrottleProxyHandler)
-            _THROTTLE_PROXY_PORT = int(srv.server_address[1])
-            threading.Thread(
-                target=srv.serve_forever, kwargs={"poll_interval": 0.2},
-                daemon=True, name="dl-throttle-proxy",
-            ).start()
-            log.info("[download] Drossel-Proxy läuft auf 127.0.0.1:%d", _THROTTLE_PROXY_PORT)
-        return _THROTTLE_PROXY_PORT
+    Der Proxy liest die Prioritäts-Callback dynamisch bei jedem Chunk: Wird das
+    Video während des Downloads zum nächsten/aktuellen Video, lädt es sofort
+    ungebremst weiter; verliert es die Priorität, greift das Limit wieder.
+    """
+    srv = _ThrottleProxyServer(("127.0.0.1", 0), _ThrottleProxyHandler)
+    srv.unlimited = unlimited  # type: ignore[attr-defined]
+    port = int(srv.server_address[1])
+    threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.2},
+        daemon=True, name="ytdlp-throttle-proxy",
+    ).start()
+    return srv, port
 
 
 SLATE_TITLES = {"title": "Warte auf nächstes Video …", "system": True}
@@ -658,6 +657,7 @@ class MediaMTX:
     def __init__(self, config_path: Path) -> None:
         self.config_path = config_path
         self.log_path = self.config_path.parent / "mediamtx.log"
+        self.log_marker_path = self.log_path.with_name(self.log_path.name + ".cleared")
         self.proc: asyncio.subprocess.Process | None = None
         self.stdout_task: asyncio.Task | None = None
         self.stderr_task: asyncio.Task | None = None
@@ -709,12 +709,16 @@ paths:
 
     async def start(self) -> None:
         # Protokolldatei beim Start rotieren, damit sie nicht unbegrenzt wächst.
+        rotated = False
         try:
             if self.log_path.exists() and self.log_path.stat().st_size > self.LOG_MAX_BYTES:
                 old_log = self.log_path.with_name(self.log_path.name + ".1")
                 with contextlib.suppress(FileNotFoundError):
                     old_log.unlink()
                 self.log_path.replace(old_log)
+                rotated = True
+            if rotated or not self.log_marker_path.exists():
+                self.log_marker_path.touch()
         except OSError:
             pass
         self.write_config()
@@ -771,6 +775,24 @@ paths:
         except Exception:
             pass
 
+    def maybe_trim_log(self, interval: float = 24 * 3600.0) -> None:
+        """MediaMTX-Logdatei im 24-Stunden-Rhythmus leeren (O_APPEND bleibt gültig)."""
+        try:
+            marker = self.log_marker_path
+            now = time.time()
+            if not marker.exists():
+                marker.touch()
+                return
+            if now - marker.stat().st_mtime < interval:
+                return
+            if self.log_path.is_file():
+                with open(self.log_path, "r+b") as fh:
+                    fh.truncate(0)
+                log.info("MediaMTX-Logdatei geleert (24-Stunden-Intervall)")
+            marker.touch()
+        except OSError:
+            pass
+
     def is_alive(self) -> bool:
         return self.proc is not None and self.proc.returncode is None
 
@@ -799,11 +821,13 @@ paths:
     # ------------------------------------------------------------------ API-Helfer
     async def add_or_patch_path(self, name: str, cfg: dict[str, Any]) -> bool:
         try:
-            r = await self.client.post(f"/v3/config/paths/add/{name}", json=cfg)
+            # Erst patchen (bei vorhandenem Pfad), nur bei 404 neu anlegen – vermeidet
+            # die MediaMTX-Fehlermeldung „path already exists“ beim Start.
+            r = await self.client.patch(f"/v3/config/paths/patch/{name}", json=cfg)
             if r.status_code == 200:
                 return True
-            if r.status_code in (400, 409):
-                r = await self.client.patch(f"/v3/config/paths/patch/{name}", json=cfg)
+            if r.status_code == 404:
+                r = await self.client.post(f"/v3/config/paths/add/{name}", json=cfg)
                 if r.status_code == 200:
                     return True
             log.warning("MediaMTX-Pfad %s konnte nicht angelegt werden: HTTP %s %s", name, r.status_code, r.text[:200])
@@ -3240,8 +3264,6 @@ class StreamWorker:
     ) -> Path:
         quality = self.store.settings.get("video_quality", "best")
         fmt = resolved.format or adapters.default_ytdlp_format(quality)
-        is_unlimited = _is_unlimited(unlimited)
-        limit_bps = 0 if is_unlimited else DOWNLOAD_LIMITER.limit_bps()
         args = [
             "--no-playlist", "--no-progress", "--newline", "--no-warnings", "--no-mtime",
             # HLS-Fragmente (z. B. xHamster) sind klein und latenzbehaftet: mehrere
@@ -3257,70 +3279,79 @@ class StreamWorker:
         if resolved.impersonate:
             args += ["--impersonate", "chrome"]
         args += ["--", resolved.url]
-        if limit_bps > 0:
-            # Alle Antwort-Bytes laufen durch den Token-Bucket (auch mehrere yt-dlp-Prozesse).
-            args[2:2] = ["--proxy", f"http://127.0.0.1:{throttle_proxy_port()}"]
+        proxy_server: _ThrottleProxyServer | None = None
+        if DOWNLOAD_LIMITER.limit_bps() > 0:
+            proxy_server, proxy_port = _start_ytdlp_proxy(unlimited)
+            args[2:2] = ["--proxy", f"http://127.0.0.1:{proxy_port}"]
+            log.debug("[%s] yt-dlp über dynamischen Drossel-Proxy (Port %d)", self.name, proxy_port)
         self._progress(item, "Lade mit yt-dlp …")
         log.debug("[%s] yt-dlp: %s", self.name, " ".join(args))
-        proc = await asyncio.create_subprocess_exec(
-            adapters._ytdlp_bin(), *args,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-        tail: deque[str] = deque(maxlen=8)
-
-        async def pump(stream: asyncio.StreamReader | None, is_err: bool) -> None:
-            if stream is None:
-                return
-            try:
-                while True:
-                    raw = await stream.readline()
-                    if not raw:
-                        break
-                    line = raw.decode("utf-8", "replace").strip()
-                    if not line:
-                        continue
-                    if is_err:
-                        tail.append(line)
-                    else:
-                        m = re.search(r"\[download\]\s+([\d.]+)%", line)
-                        if m:
-                            self._progress(item, f"Lade mit yt-dlp … {m.group(1)} %")
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                pass
-
-        t1 = asyncio.create_task(pump(proc.stdout, False))
-        t2 = asyncio.create_task(pump(proc.stderr, True))
         try:
+            proc = await asyncio.create_subprocess_exec(
+                adapters._ytdlp_bin(), *args,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            tail: deque[str] = deque(maxlen=8)
+
+            async def pump(stream: asyncio.StreamReader | None, is_err: bool) -> None:
+                if stream is None:
+                    return
+                try:
+                    while True:
+                        raw = await stream.readline()
+                        if not raw:
+                            break
+                        line = raw.decode("utf-8", "replace").strip()
+                        if not line:
+                            continue
+                        if is_err:
+                            tail.append(line)
+                        else:
+                            m = re.search(r"\[download\]\s+([\d.]+)%", line)
+                            if m:
+                                self._progress(item, f"Lade mit yt-dlp … {m.group(1)} %")
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+
+            t1 = asyncio.create_task(pump(proc.stdout, False))
+            t2 = asyncio.create_task(pump(proc.stderr, True))
             try:
-                code = await asyncio.wait_for(proc.wait(), timeout=3600.0)
-            except asyncio.TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                raise RuntimeError("yt-dlp Zeitüberschreitung")
-            except asyncio.CancelledError:
-                if proc.returncode is None:
+                try:
+                    code = await asyncio.wait_for(proc.wait(), timeout=3600.0)
+                except asyncio.TimeoutError:
                     with contextlib.suppress(ProcessLookupError):
                         proc.kill()
+                    raise RuntimeError("yt-dlp Zeitüberschreitung")
+                except asyncio.CancelledError:
+                    if proc.returncode is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            proc.kill()
+                    with contextlib.suppress(BaseException):
+                        await proc.wait()
+                    raise
+            finally:
                 with contextlib.suppress(BaseException):
-                    await proc.wait()
-                raise
+                    await asyncio.gather(t1, t2)
+            if _download_aborted(self):
+                raise PublisherStopped("gestoppt")
+            if code != 0:
+                msg = tail[-1] if tail else f"Exit-Code {code}"
+                raise RuntimeError("yt-dlp: " + msg[:300])
+            files = [
+                p for p in dl_dir.iterdir()
+                if p.is_file() and not p.name.endswith((".part", ".ytdl", ".temp"))
+            ]
+            if not files:
+                raise RuntimeError("yt-dlp hat keine Datei erzeugt")
+            return max(files, key=lambda p: p.stat().st_size)
         finally:
-            with contextlib.suppress(BaseException):
-                await asyncio.gather(t1, t2)
-        if _download_aborted(self):
-            raise PublisherStopped("gestoppt")
-        if code != 0:
-            msg = tail[-1] if tail else f"Exit-Code {code}"
-            raise RuntimeError("yt-dlp: " + msg[:300])
-        files = [
-            p for p in dl_dir.iterdir()
-            if p.is_file() and not p.name.endswith((".part", ".ytdl", ".temp"))
-        ]
-        if not files:
-            raise RuntimeError("yt-dlp hat keine Datei erzeugt")
-        return max(files, key=lambda p: p.stat().st_size)
+            if proxy_server is not None:
+                with contextlib.suppress(Exception):
+                    proxy_server.shutdown()
+                with contextlib.suppress(Exception):
+                    proxy_server.server_close()
 
     async def _ffprobe_json(self, path: str | Path) -> dict[str, Any]:
         proc = await asyncio.create_subprocess_exec(
@@ -5141,6 +5172,7 @@ class WorkerManager:
                 pass
 
     async def _tick(self) -> None:
+        self.mtx.maybe_trim_log()
         # MediaMTX-Neustart, falls abgestürzt
         if not self.mtx.is_alive():
             log.warning("MediaMTX läuft nicht mehr – starte neu")
