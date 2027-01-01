@@ -318,6 +318,9 @@ class GlobalRateLimiter:
     Alle Downloads (direkte HTTP-Downloads, HLS und yt-dlp über den lokalen
     Drossel-Proxy) buchen ihre Bytes gegen denselben Token-Bucket. So teilen sich
     alle Verbindungen und Prozesse exakt das globale Limit.
+
+    Ausnahme „Nächstes Video“: Der Download, der gerade als Nächstes gebraucht
+    wird, läuft ohne Limit; alles danach wird gedrosselt.
     """
 
     def __init__(self) -> None:
@@ -638,6 +641,14 @@ def _download_aborted(obj: Any) -> bool:
         return True
     ev = getattr(obj, "_prepare_cancel", None)
     return bool(ev is not None and ev.is_set())
+
+
+def _is_unlimited(value: Any) -> bool:
+    """unlimited kann bool oder Callable sein (dynamische Priorität fürs nächste Video)."""
+    try:
+        return bool(value() if callable(value) else value)
+    except Exception:
+        return False
 
 
 # ============================================================================ MediaMTX
@@ -2804,12 +2815,26 @@ class StreamWorker:
                     self.seq += 1
                     dl_dir = self.cache_dir / "dl" / f"{self.seq:05d}"
                     dl_dir.mkdir(parents=True, exist_ok=True)
+                    # Das nächste Video (kein fertiges Folgevideo in der Warteschlange)
+                    # lädt ohne Limit; Vorausschau für spätere Videos bleibt gedrosselt.
+                    unlimited = lambda: not self._has_queued_real()
+                    if _is_unlimited(unlimited):
+                        log.info(
+                            "[%s] Nächstes Video lädt ohne Limit: %s",
+                            self.name, item.title[:70],
+                        )
                     if resolved.mode == "http":
-                        media_path = await self._download_http(item, resolved, dl_dir)
+                        media_path = await self._download_http(
+                            item, resolved, dl_dir, unlimited=unlimited,
+                        )
                     elif resolved.mode == "hls":
-                        media_path = await self._download_hls(item, resolved, dl_dir)
+                        media_path = await self._download_hls(
+                            item, resolved, dl_dir, unlimited=unlimited,
+                        )
                     else:
-                        media_path = await self._download_ytdlp(item, resolved, dl_dir)
+                        media_path = await self._download_ytdlp(
+                            item, resolved, dl_dir, unlimited=unlimited,
+                        )
                     self._set_prefetch({
                         "stage": "remux", "title": item.title, "site_name": item.site_name,
                         "pct": None, "detail": "Bereite Wiedergabe vor …",
@@ -2922,7 +2947,7 @@ class StreamWorker:
         })
 
     async def _download_http(
-        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path,
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any = False,
     ) -> Path:
         path_low = urlparse(resolved.url).path.lower()
         ext = ".mp4"
@@ -2931,11 +2956,11 @@ class StreamWorker:
                 ext = cand
                 break
         out_path = dl_dir / f"media{ext}"
-        await asyncio.to_thread(self._download_http_sync, item, resolved, out_path)
+        await asyncio.to_thread(self._download_http_sync, item, resolved, out_path, unlimited)
         return out_path
 
     def _download_http_sync(
-        self, item: VideoItem, resolved: ResolvedStream, out_path: Path,
+        self, item: VideoItem, resolved: ResolvedStream, out_path: Path, unlimited: Any = False,
     ) -> None:
         """Direkter Datei-Download per curl_cffi in einem Thread (eine Verbindung)."""
         import time as _time
@@ -2970,7 +2995,8 @@ class StreamWorker:
                             raise PublisherStopped("gestoppt")
                         if not chunk:
                             continue
-                        DOWNLOAD_LIMITER.consume(len(chunk))
+                        if not _is_unlimited(unlimited):
+                            DOWNLOAD_LIMITER.consume(len(chunk))
                         fh.write(chunk)
                         done += len(chunk)
                         now = _time.monotonic()
@@ -3004,11 +3030,11 @@ class StreamWorker:
         raise RuntimeError(f"Download fehlgeschlagen: {last_exc}")
 
     async def _download_hls(
-        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path,
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any = False,
     ) -> Path:
         """Eigenständiger HLS-Downloader (m3u8 → parallele Segmente → media.ts)."""
         try:
-            return await asyncio.to_thread(self._download_hls_sync, item, resolved, dl_dir)
+            return await asyncio.to_thread(self._download_hls_sync, item, resolved, dl_dir, unlimited)
         except PublisherStopped:
             raise
         except Exception as exc:
@@ -3027,10 +3053,10 @@ class StreamWorker:
                 ),
                 impersonate=True, label=resolved.label, referer=resolved.referer,
             )
-            return await self._download_ytdlp(item, fb, dl_dir)
+            return await self._download_ytdlp(item, fb, dl_dir, unlimited=unlimited)
 
     def _download_hls_sync(
-        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path,
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any = False,
     ) -> Path:
         import time as _time
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -3122,7 +3148,8 @@ class StreamWorker:
                         raise PublisherStopped("gestoppt")
                     if not chunk:
                         continue
-                    DOWNLOAD_LIMITER.consume(len(chunk))
+                    if not _is_unlimited(unlimited):
+                        DOWNLOAD_LIMITER.consume(len(chunk))
                     fh.write(chunk)
                     got += len(chunk)
             finally:
@@ -3209,11 +3236,12 @@ class StreamWorker:
         return out_path
 
     async def _download_ytdlp(
-        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path,
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any = False,
     ) -> Path:
         quality = self.store.settings.get("video_quality", "best")
         fmt = resolved.format or adapters.default_ytdlp_format(quality)
-        limit_bps = DOWNLOAD_LIMITER.limit_bps()
+        is_unlimited = _is_unlimited(unlimited)
+        limit_bps = 0 if is_unlimited else DOWNLOAD_LIMITER.limit_bps()
         args = [
             "--no-playlist", "--no-progress", "--newline", "--no-warnings", "--no-mtime",
             # HLS-Fragmente (z. B. xHamster) sind klein und latenzbehaftet: mehrere
@@ -3540,13 +3568,13 @@ class _PreloadDownloader:
             self.progress_cb(item, detail, done, total)
 
     async def download(
-        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path,
+        self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any = False,
     ) -> Path:
         if resolved.mode == "http":
-            return await self._download_http(item, resolved, dl_dir)
+            return await self._download_http(item, resolved, dl_dir, unlimited=unlimited)
         if resolved.mode == "hls":
-            return await self._download_hls(item, resolved, dl_dir)
-        return await self._download_ytdlp(item, resolved, dl_dir)
+            return await self._download_hls(item, resolved, dl_dir, unlimited=unlimited)
+        return await self._download_ytdlp(item, resolved, dl_dir, unlimited=unlimited)
 
 
 @dataclass
@@ -3565,6 +3593,7 @@ class PreloadEntry:
     size: int = 0
     error: str = ""
     resolved: ResolvedStream | None = None
+    unlimited: bool = False           # gerade das nächste Video → Download ohne Limit
     claimed: bool = False             # von einem Worker übernommen (Datei nicht abbrechen)
     in_use: bool = False              # von einem Worker ausgewählt/abgeholt (nicht abbrechen)
     processing: bool = False          # Download abgeschlossen, Prüfung/Normalisierung läuft
@@ -4156,6 +4185,65 @@ class PreloadManager:
                         site_obj.get("slug", sid), entry.item.title[:70],
                     )
                 break
+        self._assign_priority(plan)
+
+    def _pending_prepared_count(self) -> int:
+        """Bereits fertig vorbereitete Folgevideos in der Mix-Warteschlange (zählen mit)."""
+        worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
+        if worker is None or worker.kind != "mix":
+            return 0
+        try:
+            return sum(
+                1 for info in list(worker.pending_infos)
+                if not info.get("system") and not info.get("repeat_copy")
+            )
+        except Exception:
+            return 0
+
+    def _assign_priority(self, plan: list[dict[str, Any]]) -> None:
+        """Markiert das nächste benötigte Video als unbegrenzt, alle anderen als gedrosselt."""
+        prev = {uid: e.unlimited for uid, e in self.entries.items()}
+        for entry in list(self.entries.values()):
+            entry.unlimited = False
+        target: PreloadEntry | None = None
+        # 1) Vom Worker reserviert/abgeholt (das aktuelle nächste Video) – auch wenn
+        #    der Download bereits läuft und noch nicht vollständig ist.
+        reserved = [
+            e for e in self.entries.values()
+            if e.in_use and not e.claimed and e.state in ("waiting", "preparing")
+        ]
+        if reserved:
+            target = reserved[0]
+        if target is None:
+            worker = self.manager.workers.get(MIX_STREAM) if self.manager is not None else None
+            prep_uid = getattr(worker, "_preparing_uid", None) if worker is not None and worker.kind == "mix" else None
+            if prep_uid:
+                ent = self.entries.get(prep_uid)
+                if ent is not None and not ent.claimed and ent.state in ("waiting", "preparing"):
+                    target = ent
+        if target is None:
+            # Wenn der Mix schon fertige Folgevideo-Segmente hat, ist das nächste
+            # Video versorgt – weitere Vorladungen bleiben gedrosselt.
+            if self._pending_prepared_count() > 0:
+                return
+            for site in plan:
+                q = self.queues.get(site["id"])
+                if not q:
+                    continue
+                for cand in q:
+                    if not cand.claimed and cand.state in ("waiting", "preparing"):
+                        target = cand
+                        break
+                if target is not None:
+                    break
+        if target is not None:
+            target.unlimited = True
+            if not prev.get(target.item.uid, False):
+                site = self.store.get_site(target.site_id) or {}
+                log.info(
+                    "[preload:%s] Nächstes Video lädt ohne Limit: %s",
+                    site.get("slug", target.site_id), target.item.title[:70],
+                )
 
     # ------------------------------------------------------------------ Eintrag vorbereiten
     def _progress_cb(self, entry: PreloadEntry) -> Any:
@@ -4187,7 +4275,9 @@ class PreloadManager:
                 raise PublisherStopped("gestoppt")
             shutil.rmtree(dl_dir, ignore_errors=True)
             dl_dir.mkdir(parents=True, exist_ok=True)
-            media_path = await downloader.download(item, resolved, dl_dir)
+            media_path = await downloader.download(
+                item, resolved, dl_dir, unlimited=lambda: entry.unlimited,
+            )
             if entry.stop_event.is_set():
                 raise PublisherStopped("gestoppt")
             # Download abgeschlossen: Ab hier läuft nur noch Prüfung/Normalisierung.
@@ -4448,6 +4538,10 @@ class PreloadManager:
         # Vom Worker ausgewählt: Reset/Planer abbrechen diesen Eintrag nicht mehr,
         # sonst würde eine Einstellungsänderung das gerade startende Video verwerfen.
         entry.in_use = True
+        # Das aktuell benötigte Video lädt ab sofort ungebremst weiter (auch wenn
+        # der Download schon läuft und noch nicht vollständig ist).
+        entry.unlimited = True
+        self._wake(entry.site_id)
         while not entry.done_event.is_set():
             if progress_cb is not None:
                 with contextlib.suppress(Exception):

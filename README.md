@@ -99,7 +99,7 @@ sort order, and description.
 | Volume level (relative to YouTube) | All videos are normalized to the same loudness; this value shifts all of them together in dB (-20 to +20 in 0.5 steps). 0 dB = YouTube level, positive = louder, negative = quieter. Changing it rebuilds the preload pool with the new level. |
 | Site rotation | Order = cycle through enabled sites in list order; Random = pick a random other enabled site after each site switch |
 | Preload count | Upcoming videos prepared in advance; downloads run one at a time in playback order. Zero disables preloading |
-| Max download speed | Global download limit in Mbit/s across preload and playback downloads (0 = unlimited) |
+| Max download speed | Global download limit in Mbit/s across preload and playback downloads (0 = unlimited); the next video needed for playback loads without limit, including the one currently being downloaded |
 | Mix channel enabled | Make the mix channel available |
 | Mix channel on-demand | Start the mix only on RTSP access and stop it after the grace period without viewers |
 | On-demand grace period (mix + site channels) | How long on-demand streams (mix and per-site channels) keep running without viewers before stopping, in minutes with 5-minute steps (default 5, range 5–1440) |
