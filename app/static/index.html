@@ -262,36 +262,6 @@
           </span>
           <small data-i18n="set_ondemand_help">Minuten ohne Zuschauer, bevor Streams stoppen.</small>
         </label>
-        <div class="field toggle">
-          <span class="switch">
-            <input id="set-reencode" name="reencode_fallback" type="checkbox">
-            <span class="slider"></span>
-          </span>
-          <div class="toggle-body">
-            <span data-i18n="chk_reencode">Codec-Fallback auf H.264</span>
-            <small data-i18n="chk_reencode_help">Wandelt unbekannte Codecs notfalls um.</small>
-          </div>
-        </div>
-        <div class="field toggle">
-          <span class="switch">
-            <input id="set-short-gop" name="short_gop_hls" type="checkbox">
-            <span class="slider"></span>
-          </span>
-          <div class="toggle-body">
-            <span data-i18n="chk_short_gop">Short-GOP für HLS (kurze Keyframes)</span>
-            <small data-i18n="chk_short_gop_help">Kodiert Videos mit langen Keyframe-Abständen beim Vorladen auf H.264 mit Keyframes alle 2 s neu. Mehr CPU-Last, dafür kürzere HLS-Segmente und stabilere Latenz.</small>
-          </div>
-        </div>
-        <div class="field toggle">
-          <span class="switch">
-            <input id="set-hls-lowlatency" name="hls_low_latency" type="checkbox">
-            <span class="slider"></span>
-          </span>
-          <div class="toggle-body">
-            <span data-i18n="chk_hls_lowlatency">LL-HLS (Low-Latency, experimentell)</span>
-            <small data-i18n="chk_hls_lowlatency_help">Kürzere HLS-Teile für geringere Latenz; nicht jeder TV-Player unterstützt LL-HLS. Wird nach Container-Neustart aktiv.</small>
-          </div>
-        </div>
 
         <div class="settings-foot">
           <div class="rtsp-note"><span data-i18n="rtsp_port_pre">Der RTSP-Port (</span><span id="set-port">8554</span><span data-i18n="rtsp_port_post">) wird im Container/Template festgelegt.</span></div>
@@ -352,6 +322,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=75"></script>
+  <script src="/static/app.js?v=76"></script>
 </body>
 </html>

@@ -51,12 +51,6 @@ PRELOAD_MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
 SLATE_DURATION = 1.8
 GAP = 0.25
 
-# Short-GOP-Modus für HLS: Quellen liefern oft nur alle 8–10 s einen Keyframe,
-# wodurch HLS-Segmente entsprechend lang werden. Optional werden solche Videos
-# beim Vorbereiten auf H.264 mit erzwungenen Keyframes alle 2 s umkodiert.
-SHORT_GOP_TRIGGER_SECONDS = 4.0
-SHORT_GOP_INTERVAL_SECONDS = 2.0
-SHORT_GOP_SAMPLE_SECONDS = 60.0
 # Teil-Downloads verdrängter Hintergrund-Downloads bleiben zum Fortsetzen liegen.
 PARTIAL_MARKER = ".partial"
 PARTIAL_TTL_SECONDS = 24 * 3600
@@ -664,72 +658,6 @@ def _download_aborted(obj: Any) -> bool:
     return bool(ev is not None and ev.is_set())
 
 
-async def detect_gop_seconds(path: str | Path, sample_seconds: float = SHORT_GOP_SAMPLE_SECONDS) -> float | None:
-    """Größter Keyframe-Abstand (Sekunden) in den ersten sample_seconds des Videos.
-
-    Liest nur Paket-Header (kein Dekodieren), daher auch bei großen Dateien schnell.
-    None = nicht ermittelbar (ffprobe-Fehler/keine Keyframes gefunden).
-    """
-    cmd = [
-        FFPROBE, "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0",
-        "-read_intervals", f"%+{max(5, int(sample_seconds))}", str(path),
-    ]
-    proc = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-    )
-    try:
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=45.0)
-        except asyncio.TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            with contextlib.suppress(BaseException):
-                await proc.wait()
-            return None
-    except asyncio.CancelledError:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        with contextlib.suppress(BaseException):
-            await proc.wait()
-        raise
-    if proc.returncode != 0:
-        return None
-    keys: list[float] = []
-    for line in out.decode("utf-8", "replace").splitlines():
-        parts = line.strip().split(",")
-        if len(parts) < 2 or "K" not in parts[1]:
-            continue
-        try:
-            keys.append(float(parts[0]))
-        except Exception:
-            continue
-    if not keys:
-        return None
-    if len(keys) == 1:
-        # Im gesamten Probenfenster nur ein Keyframe → sehr langer GOP (oder kurzes Video).
-        return float(sample_seconds)
-    diffs = [b - a for a, b in zip(keys, keys[1:]) if b > a]
-    if not diffs:
-        return None
-    return max(diffs)
-
-
-def transcode_video_args(crf: str = "23", short_gop: bool = False) -> list[str]:
-    """ffmpeg-Argumente für H.264-Neukodierung (CPU, libx264 veryfast)."""
-    args = [
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
-        "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-        "-profile:v", "high",
-    ]
-    if short_gop:
-        args += [
-            "-tune", "zerolatency",
-            "-force_key_frames", f"expr:gte(t,n_forced*{SHORT_GOP_INTERVAL_SECONDS:g})",
-        ]
-    return args
-
-
 def _resume_meta_path(out_path: Path) -> Path:
     return out_path.parent / (out_path.name + ".resume.json")
 
@@ -743,25 +671,15 @@ def _is_partial_preload_dir(path: Path) -> bool:
 
 # ============================================================================ MediaMTX
 class MediaMTX:
-    def __init__(self, config_path: Path, hls_low_latency: bool = False) -> None:
+    def __init__(self, config_path: Path) -> None:
         self.config_path = config_path
-        self.hls_low_latency = bool(hls_low_latency)
         self.proc: asyncio.subprocess.Process | None = None
         self.stderr_task: asyncio.Task | None = None
         self.client = httpx.AsyncClient(base_url=MEDIAMTX_API, timeout=httpx.Timeout(8.0, connect=3.0))
         self._stopping = False
 
     def write_config(self) -> None:
-        if self.hls_low_latency:
-            hls_block = """# Experimentelles Low-Latency-HLS (fMP4-Parts, 200 ms) für geringere Latenz.
-# Nicht jeder TV-/HLS-Player unterstützt LL-HLS – bei Problemen abschalten.
-hlsVariant: lowLatency
-hlsSegmentCount: 7
-hlsSegmentDuration: 1s
-hlsPartDuration: 200ms
-hlsSegmentMaxSize: 50MB"""
-        else:
-            hls_block = """# Klassisches MPEG-TS-HLS (keine Low-Latency-Parts, kein separates Audio-FMP4):
+        hls_block = """# Klassisches MPEG-TS-HLS (keine Low-Latency-Parts, kein separates Audio-FMP4):
 # maximal kompatibel mit iOS Safari über HTTP/1.1-Proxy. 1-s-Zielsegmente (real
 # durch Keyframes ~1,5-2 s begrenzt) mit 5 Segmenten im Fenster: kleiner als die
 # alten 5x2 s, aber genug Puffer, damit Player bei GOP-Schwankungen nicht aussteigen.
@@ -3823,22 +3741,9 @@ class StreamWorker:
             )
         copy_video = vcodec in ("h264", "hevc")
         reencoded = False
-        short_gop = False
         if not copy_video:
-            if not self.store.settings.get("reencode_fallback", True):
-                raise RuntimeError(f"Nicht unterstützter Video-Codec: {vcodec or 'unbekannt'}")
             log.info("[%s] Codec %s wird für dieses Video zu H.264 gewandelt", self.name, vcodec or "?")
             reencoded = True
-            short_gop = bool(self.store.settings.get("short_gop_hls", False))
-        elif self.store.settings.get("short_gop_hls", False):
-            gop = await detect_gop_seconds(media_path)
-            if gop is not None and gop > SHORT_GOP_TRIGGER_SECONDS:
-                short_gop = True
-                reencoded = True
-                log.info(
-                    "[%s] Short-GOP: Keyframe-Abstand %.1f s → H.264 mit %gs-Keyframes: %s",
-                    self.name, gop, SHORT_GOP_INTERVAL_SECONDS, item.title[:60],
-                )
         seg_dir = self.cache_dir / "seg"
         seg_dir.mkdir(parents=True, exist_ok=True)
         # Jedes Segment braucht eine eigene Datei: der Producer remuxt oft schon das
@@ -3870,10 +3775,13 @@ class StreamWorker:
                 "-i", str(media_path),
                 "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
             ]
-            if copy_video and not short_gop:
+            if copy_video:
                 cmd += ["-c:v", "copy"]
             else:
-                cmd += transcode_video_args("20" if short_gop else "23", short_gop=short_gop)
+                cmd += [
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-profile:v", "high",
+                ]
             if astreams:
                 cmd += [
                     "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-ar", "48000", "-ac", "2",
@@ -3890,9 +3798,7 @@ class StreamWorker:
             )
             try:
                 try:
-                    _, err = await asyncio.wait_for(
-                        proc.communicate(), timeout=1800.0 if reencoded else 900.0,
-                    )
+                    _, err = await asyncio.wait_for(proc.communicate(), timeout=900.0)
                 except asyncio.TimeoutError:
                     with contextlib.suppress(ProcessLookupError):
                         proc.kill()
@@ -3941,7 +3847,6 @@ class StreamWorker:
                 "loudness_gain_db": loudness_gain_db,
                 "audio_sync_seconds": sync_seconds,
                 "reencoded": reencoded,
-                "short_gop": short_gop,
                 "label": resolved.label,
                 "size": seg_path.stat().st_size,
                 "offset": round(offset, 2),
@@ -3951,8 +3856,7 @@ class StreamWorker:
             log.info(
                 "[%s] Bereit: %s – %s (%s, %sx%s, %s%s)",
                 self.name, item.site_name, item.title[:70], fmt_duration(duration),
-                width or "?", height or "?", vcodec or "?",
-                " → H.264/2s-Keyframes" if short_gop else (" → H.264" if reencoded else ""),
+                width or "?", height or "?", vcodec or "?", " → H.264" if reencoded else "",
             )
             return Segment(uid=item.uid, info=info, ts_path=str(seg_path), duration=float(duration), next_offset=end)
         finally:
@@ -4057,8 +3961,6 @@ class PreloadEntry:
     loudness_gain_db: float = 0.0
     audio_sync_seconds: float = 0.0   # im norm.ts bereits eingebackener Tonversatz
     loudness_offset_db: float = 0.0   # im norm.ts eingebackener Lautstärke-Offset
-    short_gop: bool = False           # Video für kurze HLS-Segmente neu kodiert (H.264/2s-Keyframes)
-    short_gop_hls: bool = False       # Short-GOP-Einstellung war beim Vorbereiten aktiv
     size: int = 0
     error: str = ""
     resolved: ResolvedStream | None = None
@@ -4249,8 +4151,6 @@ class PreloadManager:
                     "loudness_gain_db": e.loudness_gain_db,
                     "audio_sync_seconds": e.audio_sync_seconds,
                     "loudness_offset_db": e.loudness_offset_db,
-                    "short_gop": bool(e.short_gop),
-                    "short_gop_hls": bool(e.short_gop_hls),
                     "size": int(e.size or 0),
                 }
                 ok = True
@@ -4316,7 +4216,6 @@ class PreloadManager:
             return 0
         cur_sync = get_audio_sync_seconds(self.store.settings)
         cur_loud = get_loudness_offset_db(self.store.settings)
-        cur_short_gop = bool(self.store.settings.get("short_gop_hls", False))
         # Rotation/Sitzungsposition wiederherstellen, wenn die Seitenliste gleich ist.
         if self.manager is not None:
             rot = raw.get("rotation") or {}
@@ -4384,10 +4283,6 @@ class PreloadManager:
                     # Nur wiederherstellen, wenn Tonversatz/Lautstärke noch zu norm.ts passen.
                     if norm_ts and (abs(baked_sync - cur_sync) > 0.005 or abs(baked_loud - cur_loud) > 0.005):
                         continue
-                    # Short-GOP nachträglich aktiviert → alte Vorbereitung ohne
-                    # kurze Keyframes nicht wiederverwenden (wird neu vorbereitet).
-                    if cur_short_gop and not bool(d.get("short_gop_hls")):
-                        continue
                     resolved = None
                     rd = d.get("resolved")
                     if isinstance(rd, dict) and rd.get("mode") and rd.get("url"):
@@ -4405,8 +4300,6 @@ class PreloadManager:
                         media_dir=str(src_path.parent), media_path=media_path, norm_ts=norm_ts,
                         loudness_gain_db=float(d.get("loudness_gain_db", 0.0) or 0.0),
                         audio_sync_seconds=baked_sync, loudness_offset_db=baked_loud,
-                        short_gop=bool(d.get("short_gop")),
-                        short_gop_hls=bool(d.get("short_gop_hls")),
                         size=int(d.get("size") or 0), resolved=resolved,
                     )
                     entry.done_event.set()
@@ -4879,8 +4772,6 @@ class PreloadManager:
                 raise RuntimeError("Keine Videospur in der heruntergeladenen Datei")
             v = vstreams[0]
             vcodec = str(v.get("codec_name") or "").lower()
-            if vcodec not in ("h264", "hevc") and not self.store.settings.get("reencode_fallback", True):
-                raise RuntimeError(f"Nicht unterstützter Video-Codec: {vcodec or 'unbekannt'}")
             try:
                 actual_dur = float((probe.get("format") or {}).get("duration") or v.get("duration") or 0.0)
             except Exception:
@@ -4904,8 +4795,6 @@ class PreloadManager:
             loudness_gain = 0.0
             sync_seconds = 0.0
             loud_offset = 0.0
-            short_gop_setting = bool(self.store.settings.get("short_gop_hls", False))
-            short_gop = False
             if vcodec in ("h264", "hevc") and not entry.stop_event.is_set():
                 try:
                     entry.detail = "Bereite Wiedergabe vor …"
@@ -4916,31 +4805,14 @@ class PreloadManager:
                     )
                     if entry.stop_event.is_set():
                         raise PublisherStopped("gestoppt")
-                    # Short-GOP: nur Quellen mit langen Keyframe-Abständen werden beim
-                    # Vorladen auf H.264 mit Keyframes alle 2 s umkodiert.
-                    if short_gop_setting and not entry.stop_event.is_set():
-                        gop = await detect_gop_seconds(media_path)
-                        if gop is not None and gop > SHORT_GOP_TRIGGER_SECONDS:
-                            short_gop = True
-                            entry.detail = "Bereite Wiedergabe vor (kurze Keyframes) …"
-                            self.kick()
-                            log.info(
-                                "[preload:%s] Short-GOP: Keyframe-Abstand %.1f s → H.264 mit %gs-Keyframes: %s",
-                                slug, gop, SHORT_GOP_INTERVAL_SECONDS, item.title[:60],
-                            )
-                    if entry.stop_event.is_set():
-                        raise PublisherStopped("gestoppt")
                     norm_path = dl_dir / "norm.ts"
                     sync_seconds = get_audio_sync_seconds(self.store.settings) if astreams else 0.0
                     cmd = [
                         FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                         "-i", str(media_path),
                         "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+                        "-c:v", "copy",
                     ]
-                    if short_gop:
-                        cmd += transcode_video_args("20", short_gop=True)
-                    else:
-                        cmd += ["-c:v", "copy"]
                     if astreams:
                         # Tonversatz direkt beim Vorladen in norm.ts einbacken: Beim
                         # Abspielen ist dann nur noch ein schneller Copy-Remux nötig.
@@ -4962,9 +4834,7 @@ class PreloadManager:
                     )
                     try:
                         try:
-                            _, err = await asyncio.wait_for(
-                                proc.communicate(), timeout=1800.0 if short_gop else 300.0,
-                            )
+                            _, err = await asyncio.wait_for(proc.communicate(), timeout=300.0)
                         except asyncio.TimeoutError:
                             with contextlib.suppress(ProcessLookupError):
                                 proc.kill()
@@ -4996,8 +4866,6 @@ class PreloadManager:
                     log.debug("[preload:%s] Vorbereitung nicht möglich: %s", slug, exc)
             entry.resolved = resolved
             entry.loudness_gain_db = loudness_gain
-            entry.short_gop = short_gop
-            entry.short_gop_hls = short_gop_setting
             if norm_ts:
                 entry.norm_ts = norm_ts
                 entry.audio_sync_seconds = sync_seconds
@@ -5011,9 +4879,8 @@ class PreloadManager:
             entry.detail = "Bereit"
             entry.state = "ready"
             log.info(
-                "[preload:%s] Vorrat bereit: %s (%s, %sx%s%s)",
+                "[preload:%s] Vorrat bereit: %s (%s, %sx%s)",
                 slug, item.title[:70], human_bytes(entry.size), v.get("width") or "?", v.get("height") or "?",
-                ", H.264/2s-Keyframes" if short_gop else "",
             )
         except asyncio.CancelledError:
             entry.state = "failed"
