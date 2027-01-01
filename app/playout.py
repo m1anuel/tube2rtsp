@@ -821,15 +821,15 @@ paths:
     # ------------------------------------------------------------------ API-Helfer
     async def add_or_patch_path(self, name: str, cfg: dict[str, Any]) -> bool:
         try:
-            # Erst patchen (bei vorhandenem Pfad), nur bei 404 neu anlegen – vermeidet
-            # die MediaMTX-Fehlermeldung „path already exists“ beim Start.
-            r = await self.client.patch(f"/v3/config/paths/patch/{name}", json=cfg)
+            # Vorher prüfen, ob der Pfad existiert – so wird weder ein unnötiges
+            # „already exists“ noch ein „path not found“ von MediaMTX protokolliert.
+            exists = name in set(await self.config_path_names())
+            if exists:
+                r = await self.client.patch(f"/v3/config/paths/patch/{name}", json=cfg)
+            else:
+                r = await self.client.post(f"/v3/config/paths/add/{name}", json=cfg)
             if r.status_code == 200:
                 return True
-            if r.status_code == 404:
-                r = await self.client.post(f"/v3/config/paths/add/{name}", json=cfg)
-                if r.status_code == 200:
-                    return True
             log.warning("MediaMTX-Pfad %s konnte nicht angelegt werden: HTTP %s %s", name, r.status_code, r.text[:200])
             return False
         except Exception as exc:
