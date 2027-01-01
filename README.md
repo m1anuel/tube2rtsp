@@ -21,7 +21,9 @@ preloading, and logs.
   choose sort orders and videos per site; view live status and logs. Available in German and
   English via the flag switcher in the top bar (choice is stored in the browser).
 - **Background preload and pre-testing**: upcoming videos are resolved, downloaded, and
-  validated in advance, so playback can start from a ready pool after a short remux.
+  validated in advance, so playback can start from a ready pool; a prepared pool video is
+  published directly at stream start without a full copy remux, and video timelines are shifted
+  via fast MPEG-TS timestamp rewriting when switching.
 - **No preconfigured sites**: a fresh installation starts with an empty site list.
 
 ## Deployment
@@ -48,8 +50,8 @@ Point any RTSP client or recorder at the mix channel or at a per-site channel. R
 and `<rtsp-port>` with your deployment values. The mix channel runs continuously while enabled
 (configurable).
 
-Video is passed through without re-encoding where possible; unsupported codecs can optionally
-be converted to H.264. Resolution may change between videos; audio is normalized to stereo AAC
+Video is passed through without re-encoding where possible; unsupported codecs are converted
+to H.264 automatically. Resolution may change between videos; audio is normalized to stereo AAC
 and adjusted to a consistent loudness (target −14 LUFS, peak-limited) so quiet videos stay
 audible. The stream stays connected across videos.
 

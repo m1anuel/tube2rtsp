@@ -157,8 +157,8 @@ def cleanup_startup_cache() -> None:
     migrate_thumb_cache()
     if CACHE_DIR.is_dir():
         for entry in list(CACHE_DIR.iterdir()):
-            # Vorschaubilder, fertiger Vorrat und dessen Manifest überleben den Start.
-            if entry.name in (THUMB_DIR.name, PRELOAD_DIR.name, PRELOAD_MANIFEST.name):
+            # Vorschaubilder, fertiger Vorrat, Manifest und Startbild überleben den Start.
+            if entry.name in (THUMB_DIR.name, PRELOAD_DIR.name, PRELOAD_MANIFEST.name, "slate"):
                 continue
             try:
                 if entry.is_dir():
@@ -669,6 +669,150 @@ def _is_partial_preload_dir(path: Path) -> bool:
         return False
 
 
+# ---------------------------------------------------------------------------- Schnelles TS-Retiming
+# MPEG-TS speichert Zeitstempel (PTS/DTS/PCR) direkt in den 188-Byte-Paketen.
+# Statt die komplette Datei durch ffmpeg neu zu muxen, lassen sich diese
+# Zeitstempel beim Umschalten/Vorbereiten in einem reinen Durchlauf verschieben.
+# Das ist deutlich schneller als ein vollständiger Copy-Remux und hält die
+# Bitströme unverändert.
+_TS_MASK33 = (1 << 33) - 1
+
+
+def _is_mpegts_file(path: Path) -> bool:
+    try:
+        st = path.stat()
+        if st.st_size < 376 or st.st_size % 188 != 0:
+            return False
+        with open(path, "rb") as fh:
+            head = fh.read(376)
+        return len(head) >= 376 and head[0] == 0x47 and head[188] == 0x47
+    except OSError:
+        return False
+
+
+def _pts_decode(buf: Any, off: int) -> int:
+    return (
+        ((buf[off] & 0x0E) << 29)
+        | (buf[off + 1] << 22)
+        | ((buf[off + 2] & 0xFE) << 14)
+        | (buf[off + 3] << 7)
+        | ((buf[off + 4] & 0xFE) >> 1)
+    )
+
+
+def _pts_encode(buf: Any, off: int, value: int) -> None:
+    prefix = buf[off] & 0xF0
+    value &= _TS_MASK33
+    buf[off] = prefix | ((value >> 29) & 0x0E) | 0x01
+    buf[off + 1] = (value >> 22) & 0xFF
+    buf[off + 2] = ((value >> 14) & 0xFE) | 0x01
+    buf[off + 3] = (value >> 7) & 0xFF
+    buf[off + 4] = ((value << 1) & 0xFE) | 0x01
+
+
+def _ts_pes_pts_offsets(buf: Any, pkt_off: int) -> list[tuple[int, int]]:
+    """(Offset, Wert) aller PTS/DTS-Felder am PES-Beginn eines TS-Pakets."""
+    if not (buf[pkt_off + 1] & 0x40):  # kein Payload-Start
+        return []
+    afc = (buf[pkt_off + 3] >> 4) & 0x03
+    pay = pkt_off + 4
+    if afc & 0x02:
+        afl = buf[pay]
+        pay += 1 + afl
+    if not (afc & 0x01) or pay + 9 > pkt_off + 188:
+        return []
+    if buf[pay] != 0 or buf[pay + 1] != 0 or buf[pay + 2] != 1:
+        return []
+    sid = buf[pay + 3]
+    if not ((0xC0 <= sid <= 0xEF) or sid in (0xBD, 0xFD, 0xFC, 0xBF)):
+        return []
+    flags = buf[pay + 7]
+    out: list[tuple[int, int]] = []
+    if flags & 0x80:
+        if pay + 14 <= pkt_off + 188:
+            out.append((pay + 9, _pts_decode(buf, pay + 9)))
+        if (flags & 0xC0) == 0xC0 and pay + 19 <= pkt_off + 188:
+            out.append((pay + 14, _pts_decode(buf, pay + 14)))
+    return out
+
+
+def _ts_first_timestamp(data: bytes) -> int | None:
+    """Erster (kleinster) PTS im TS – passend zu ffmpeg `-output_ts_offset`."""
+    first: int | None = None
+    for pkt in range(0, len(data) - 187, 188):
+        if data[pkt] != 0x47:
+            continue
+        fields = _ts_pes_pts_offsets(data, pkt)
+        if not fields:
+            continue
+        val = fields[0][1]  # erster Eintrag ist immer der PTS
+        if first is None or val < first:
+            first = val
+    return first
+
+
+def _retime_ts_file_sync(src: Path, out: Path, new_offset: float) -> None:
+    """MPEG-TS-Datei per Zeitstempel-Verschiebung auf `new_offset` umsetzen."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(src, "rb") as fh:
+        probe_buf = fh.read(188 * 4096)
+        first_ts = _ts_first_timestamp(probe_buf)
+        # Falls der erste Block noch keinen PES-Kopf enthielt (sehr große PSI/Nullpakete),
+        # weiterlesen, bis ein Zeitstempel gefunden ist.
+        while first_ts is None:
+            more = fh.read(188 * 4096)
+            if not more:
+                break
+            probe_buf += more
+            first_ts = _ts_first_timestamp(probe_buf)
+            if len(probe_buf) > 188 * 1024 * 64:
+                break
+        if first_ts is None:
+            raise RuntimeError("kein PTS/DTS im TS gefunden")
+        first_sec = first_ts / 90000.0
+        delta = int(round((float(new_offset) - first_sec) * 90000.0))
+        fh.seek(0)
+        with open(out, "wb") as dst:
+            while True:
+                chunk = fh.read(188 * 4096)
+                if not chunk:
+                    break
+                if len(chunk) % 188:
+                    raise RuntimeError("TS-Länge nicht durch 188 teilbar")
+                buf = bytearray(chunk)
+                for pkt in range(0, len(buf), 188):
+                    if buf[pkt] != 0x47:
+                        raise RuntimeError("TS-Sync verloren")
+                    afc = (buf[pkt + 3] >> 4) & 0x03
+                    if afc & 0x02:
+                        pay = pkt + 4
+                        afl = buf[pay]
+                        if afl > 0 and pay + 1 < pkt + 188 and (buf[pay + 1] & 0x10):
+                            pcr = pay + 2
+                            if pcr + 6 <= pkt + 188:
+                                base = (
+                                    (buf[pcr] << 25) | (buf[pcr + 1] << 17)
+                                    | (buf[pcr + 2] << 9) | (buf[pcr + 3] << 1)
+                                    | (buf[pcr + 4] >> 7)
+                                )
+                                ext = ((buf[pcr + 4] & 0x01) << 8) | buf[pcr + 5]
+                                base = (base + delta) & _TS_MASK33
+                                buf[pcr] = (base >> 25) & 0xFF
+                                buf[pcr + 1] = (base >> 17) & 0xFF
+                                buf[pcr + 2] = (base >> 9) & 0xFF
+                                buf[pcr + 3] = (base >> 1) & 0xFF
+                                buf[pcr + 4] = ((base & 1) << 7) | 0x7E | ((ext >> 8) & 1)
+                                buf[pcr + 5] = ext & 0xFF
+                    if buf[pkt + 1] & 0x40:
+                        for off, val in _ts_pes_pts_offsets(buf, pkt):
+                            _pts_encode(buf, off, val + delta)
+                dst.write(buf)
+    if out.stat().st_size < 1024:
+        with contextlib.suppress(FileNotFoundError):
+            out.unlink()
+        raise RuntimeError("TS-Retiming ergab leere Datei")
+
+
 # ============================================================================ MediaMTX
 class MediaMTX:
     def __init__(self, config_path: Path) -> None:
@@ -999,6 +1143,8 @@ class StreamWorker:
             "repeat": False,
         }
         self._started_at = time.monotonic()
+        self._sent_any = False                 # Publisher hat bereits Daten bekommen (Slate/Video)
+        self._startup_grace_until = 0.0        # kurze Frist, damit fertiger Vorrat ohne Slate startet
 
     # ------------------------------------------------------------------ Steuerung
     def start(self) -> None:
@@ -1533,14 +1679,15 @@ class StreamWorker:
         )
         self.proc_stderr_task = asyncio.create_task(self._pump_stderr(self.proc), name=f"ffmpeg-stderr-{self.name}")
 
-        # Startbild (Slate) – damit RTSP-Zuschauer sofort ein Bild bekommen
-        slate_path, slate_start, slate_dur = await self.manager.ensure_slate()
-        self.state["detail"] = "Startbild"
-        if not await self._send_file(slate_path):
-            tail = " | ".join(list(self._ffmpeg_lines)[-3:])
-            raise WorkerError("Publisher hat die Verbindung nicht angenommen" + (f": {tail}" if tail else ""))
-        self.next_offset = max(slate_start + slate_dur, SLATE_DURATION) + GAP
-        self._last_end_offset = self.next_offset
+        # Kein Startbild mehr vorweg: Ist ein Vorratsvideo fertig, wird es direkt
+        # als erstes gesendet (siehe _prepare_preloaded_ts). Sonst übernimmt der
+        # Filler-Task das Startbild nach einer kurzen Startfrist.
+        self.next_offset = 0.0
+        self._last_end_offset = 0.0
+        self._sent_any = False
+        preloader = getattr(self.manager, "preloader", None)
+        has_ready = bool(preloader is not None and preloader.has_ready_any())
+        self._startup_grace_until = time.monotonic() + (1.5 if has_ready else 0.25)
         self.state["status"] = "playing"
         self.state["detail"] = ""
         self._started_at = time.monotonic()
@@ -1609,6 +1756,7 @@ class StreamWorker:
                 if self._video_src is None or self._video_src.uid != seg.uid:
                     self._video_src = seg
             self._writing_seg = seg
+            self._sent_any = True
             aborted = False
             seeked = False
             paused_abort = False
@@ -1941,49 +2089,69 @@ class StreamWorker:
         target_dir = out_dir or src.parent
         target_dir.mkdir(parents=True, exist_ok=True)
         out = target_dir / f"retime-{time.time_ns()}.ts"
-        cmd = [
-            FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-            "-i", str(src),
-            "-map", "0:v:0", "-map", "0:a:0?",
-        ]
-        if abs(audio_sync) > 0.005:
-            cmd += [
-                "-c:v", "copy",
-                "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                "-af", ",".join(audio_norm_filters(0.0, audio_sync, audio_sync_duration)),
-            ]
-        else:
-            cmd += ["-c", "copy"]
-        cmd += [
-            "-output_ts_offset", f"{new_offset:.3f}", "-muxdelay", "0", "-muxpreload", "0",
-            "-f", "mpegts", str(out),
-        ]
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
-        )
-        try:
+        fast_done = False
+        if abs(audio_sync) <= 0.005 and _is_mpegts_file(src):
+            # Schneller Pfad: MPEG-TS-Zeitstempel direkt verschieben, statt die
+            # gesamte Datei durch ffmpeg neu zu muxen (spart beim Umschalten Zeit).
+            loop = asyncio.get_running_loop()
+            fut = loop.run_in_executor(None, _retime_ts_file_sync, src, out, float(new_offset))
             try:
-                _, err = await asyncio.wait_for(proc.communicate(), timeout=300.0)
-            except asyncio.TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
+                await asyncio.shield(fut)
+                fast_done = True
+            except asyncio.CancelledError:
+                def _cleanup_later(_f: Any) -> None:
+                    with contextlib.suppress(Exception):
+                        out.unlink()
+                fut.add_done_callback(_cleanup_later)
+                raise
+            except Exception as exc:
+                log.debug("[%s] Schnelles TS-Retiming fehlgeschlagen (%s) – ffmpeg-Fallback", self.name, exc)
                 with contextlib.suppress(FileNotFoundError):
                     out.unlink()
-                raise RuntimeError("Umsetzen auf neue Zeitachse: Zeitüberschreitung")
-            if proc.returncode != 0 or not out.exists() or out.stat().st_size < 1024:
-                tail = err.decode("utf-8", "replace").strip().splitlines()[-3:]
+        if not fast_done:
+            cmd = [
+                FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-i", str(src),
+                "-map", "0:v:0", "-map", "0:a:0?",
+            ]
+            if abs(audio_sync) > 0.005:
+                cmd += [
+                    "-c:v", "copy",
+                    "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                    "-af", ",".join(audio_norm_filters(0.0, audio_sync, audio_sync_duration)),
+                ]
+            else:
+                cmd += ["-c", "copy"]
+            cmd += [
+                "-output_ts_offset", f"{new_offset:.3f}", "-muxdelay", "0", "-muxpreload", "0",
+                "-f", "mpegts", str(out),
+            ]
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                try:
+                    _, err = await asyncio.wait_for(proc.communicate(), timeout=300.0)
+                except asyncio.TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    with contextlib.suppress(FileNotFoundError):
+                        out.unlink()
+                    raise RuntimeError("Umsetzen auf neue Zeitachse: Zeitüberschreitung")
+                if proc.returncode != 0 or not out.exists() or out.stat().st_size < 1024:
+                    tail = err.decode("utf-8", "replace").strip().splitlines()[-3:]
+                    with contextlib.suppress(FileNotFoundError):
+                        out.unlink()
+                    raise RuntimeError("Umsetzen auf neue Zeitachse fehlgeschlagen: " + (" | ".join(tail) or "unbekannt"))
+            except asyncio.CancelledError:
+                if proc.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    with contextlib.suppress(BaseException):
+                        await proc.wait()
                 with contextlib.suppress(FileNotFoundError):
                     out.unlink()
-                raise RuntimeError("Umsetzen auf neue Zeitachse fehlgeschlagen: " + (" | ".join(tail) or "unbekannt"))
-        except asyncio.CancelledError:
-            if proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                with contextlib.suppress(BaseException):
-                    await proc.wait()
-            with contextlib.suppress(FileNotFoundError):
-                out.unlink()
-            raise
+                raise
         dur = seg.duration
         if probe:
             try:
@@ -2640,6 +2808,8 @@ class StreamWorker:
             await self._sleep(0.2)
             if self.stop_event.is_set():
                 break
+            if not self._sent_any and time.monotonic() < self._startup_grace_until:
+                continue
             if self._remuxing or self._switching or self._paused:
                 continue
             if not self.queue.empty():
@@ -2879,10 +3049,13 @@ class StreamWorker:
             raise RuntimeError("Vorbereitetes Vorrats-Segment ohne Videospur")
         vstream = vstreams[0]
         astreams = [s for s in streams if s.get("codec_type") == "audio"]
+        fmt = probe.get("format") or {}
         try:
-            dur = float((probe.get("format") or {}).get("duration") or vstream.get("duration") or 0.0)
+            dur = float(fmt.get("duration") or vstream.get("duration") or 0.0)
+            src_start = float(fmt.get("start_time") or 0.0)
         except Exception:
             dur = 0.0
+            src_start = 0.0
         resolved = entry.resolved or ResolvedStream(mode="http", url=item.url, label="Vorrat")
         sync_seconds = get_audio_sync_seconds(self.store.settings) if astreams else 0.0
         # Tonversatz ist beim Vorladen bereits in norm.ts eingebacken. Nur wenn die
@@ -2918,7 +3091,37 @@ class StreamWorker:
                 uid=item.uid, info=info, ts_path=str(src),
                 duration=float(dur), next_offset=offset + float(dur) + GAP,
             )
-            if self._switch_pending and self.kind == "mix":
+            direct_start = (
+                abs(pending_sync) <= 0.005
+                and not self._sent_any
+                and self._writing_seg is None
+                and self.queue.empty()
+                and not self._switch_pending
+                and not self.skip_event.is_set()
+            )
+            if direct_start:
+                # Streamstart mit fertigem Vorrat: norm.ts ist bereits ein
+                # vollständiges MPEG-TS. Per Hardlink übernehmen und direkt senden –
+                # kein vollständiger Copy-Remux vor dem ersten Paket.
+                raw_path = out_dir / f"raw-{time.time_ns()}.ts"
+                try:
+                    os.link(src, raw_path)
+                except OSError:
+                    shutil.copyfile(src, raw_path)
+                start = max(0.0, float(src_start or 0.0))
+                info["offset"] = round(start, 2)
+                info["start_pts"] = round(start, 2)
+                info["size"] = raw_path.stat().st_size
+                info["fast_start"] = True
+                seg = Segment(
+                    uid=item.uid, info=info, ts_path=str(raw_path),
+                    duration=float(dur), next_offset=start + float(dur) + GAP,
+                )
+                log.info(
+                    "[%s] Schnellstart: Vorratsvideo direkt ohne Copy-Remux: %s",
+                    self.name, item.title[:70],
+                )
+            elif self._switch_pending and self.kind == "mix":
                 # Ziel für einen anstehenden Wechsel: noch nicht neu takten; das passiert
                 # direkt beim Umschalten (_apply_switch) – spart einen kompletten Remux.
                 raw_path = out_dir / f"raw-{time.time_ns()}.ts"
@@ -2926,6 +3129,7 @@ class StreamWorker:
                     os.link(src, raw_path)
                 except OSError:
                     shutil.copyfile(src, raw_path)
+                info["native_start_time"] = src_start
                 info["audio_sync_pending"] = pending_sync
                 info["audio_sync_duration"] = sync_duration
                 info["size"] = raw_path.stat().st_size
@@ -3969,6 +4173,7 @@ class PreloadEntry:
     in_use: bool = False              # von einem Worker ausgewählt/abgeholt (nicht abbrechen)
     processing: bool = False          # Download abgeschlossen, Prüfung/Normalisierung läuft
     preserve_files: bool = False      # Teil-Download bei Abbruch behalten (Resume)
+    fast_start: bool = False           # Worker braucht das Video sofort → Normalisierung überspringen
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
     done_event: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
@@ -4786,6 +4991,26 @@ class PreloadManager:
                 raise VideoTooLong(
                     f"zu lang ({int(round(actual_dur))} s > Maximaldauer {int(round(max_seconds))} s)"
                 )
+            def _fast_ready() -> bool:
+                # Der Worker wartet bereits auf dieses Video: Normalisierung und
+                # Vorschaubild überspringen; der Worker remuxt direkt aus der
+                # heruntergeladenen Datei (spart einen kompletten Vorbereitungslauf).
+                if not entry.fast_start or entry.stop_event.is_set():
+                    return False
+                entry.resolved = resolved
+                entry.loudness_gain_db = 0.0
+                entry.media_path = str(media_path)
+                entry.size = media_path.stat().st_size if media_path.exists() else 0
+                entry.pct = 100
+                entry.detail = "Bereit (Schnellstart)"
+                entry.state = "ready"
+                log.info(
+                    "[preload:%s] Schnellstart bereit (ohne Vor-Normalisierung): %s (%s)",
+                    slug, item.title[:70], human_bytes(entry.size),
+                )
+                return True
+            if _fast_ready():
+                return
             if not entry.stop_event.is_set() and not thumb_exists(item.uid):
                 await generate_thumbnail(media_path, item.uid, actual_dur)
             # Vorbereitung schon beim Vorladen: Lautheit messen + Ton normalisieren und
@@ -4805,6 +5030,8 @@ class PreloadManager:
                     )
                     if entry.stop_event.is_set():
                         raise PublisherStopped("gestoppt")
+                    if _fast_ready():
+                        return
                     norm_path = dl_dir / "norm.ts"
                     sync_seconds = get_audio_sync_seconds(self.store.settings) if astreams else 0.0
                     cmd = [
@@ -5006,6 +5233,14 @@ class PreloadManager:
             e.state == "ready" and not e.claimed and not e.in_use for e in q
         ))
 
+    def has_ready_any(self) -> bool:
+        """Gibt es überhaupt ein sofort startklares Vorratsvideo?"""
+        return any(
+            e.state == "ready" and not e.claimed and not e.in_use
+            and bool(e.norm_ts or e.media_path)
+            for e in self.entries.values()
+        )
+
     def take_reserved(self, site_id: str) -> VideoItem | None:
         """Nächstes reserviertes Video: fertige Einträge zuerst (sofort startklar),
         sonst den ältesten noch ladenden Eintrag."""
@@ -5018,7 +5253,16 @@ class PreloadManager:
                     q.remove(entry)
         if not q:
             return None
-        chosen = next((e for e in q if e.state == "ready"), q[0])
+        ready = [e for e in q if e.state == "ready"]
+        if ready:
+            # Bevorzugt ein bereits vollständig vorbereitetes TS (norm.ts) –
+            # das ist beim Streamstart sofort ohne weitere Aufbereitung nutzbar.
+            chosen = next((e for e in ready if e.norm_ts and Path(e.norm_ts).exists()), ready[0])
+        else:
+            chosen = q[0]
+            # Der Worker braucht dieses Video jetzt: Nach dem Download nicht erst
+            # noch Lautheit normalisieren/umkodieren, sondern direkt bereitstellen.
+            chosen.fast_start = True
         with contextlib.suppress(ValueError):
             q.remove(chosen)
         chosen.in_use = True
@@ -5247,12 +5491,14 @@ class WorkerManager:
         self.preloader.kick()
 
     def _clear_idle_cache(self) -> None:
-        """Laufzeit-Cache (Streams + Startbild) entfernen, wenn kein Worker mehr läuft."""
+        """Laufzeit-Cache (Streams) entfernen, wenn kein Worker mehr läuft.
+
+        Das Startbild bleibt erhalten, damit der nächste Streamstart es nicht
+        erst neu erzeugen muss.
+        """
         if any(w.is_running() for w in self.workers.values()):
             return
         shutil.rmtree(CACHE_DIR / "streams", ignore_errors=True)
-        shutil.rmtree(CACHE_DIR / "slate", ignore_errors=True)
-        self._slate = None
 
     def _rotation_sites_cycle(self, order: list[str]) -> list[str]:
         """Seitenfolge für die Rotation.
@@ -6320,6 +6566,23 @@ class WorkerManager:
             base_dir = CACHE_DIR / "slate"
             base_dir.mkdir(parents=True, exist_ok=True)
             path = base_dir / "slate.ts"
+            # Bereits vorhandenes Startbild (z. B. aus dem letzten Lauf) verwenden.
+            if path.is_file() and path.stat().st_size > 1024:
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        FFPROBE, "-v", "error", "-print_format", "json", "-show_format", str(path),
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    out, _ = await proc.communicate()
+                    if proc.returncode == 0:
+                        fmt = (json.loads(out.decode("utf-8", "replace")) or {}).get("format") or {}
+                        start = float(fmt.get("start_time") or 0.0)
+                        dur = float(fmt.get("duration") or SLATE_DURATION)
+                        self._slate = (path, start, dur)
+                        log.info("Startbild aus Cache geladen: Start-PTS %.2fs, Dauer %.2fs", start, dur)
+                        return self._slate
+                except Exception:
+                    pass
             bold = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
             regular = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
             vf: str | None = None
