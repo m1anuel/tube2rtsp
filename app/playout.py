@@ -815,9 +815,13 @@ def _retime_ts_file_sync(src: Path, out: Path, new_offset: float) -> None:
 
 # ============================================================================ MediaMTX
 class MediaMTX:
+    LOG_MAX_BYTES = 8 * 1024 * 1024
+
     def __init__(self, config_path: Path) -> None:
         self.config_path = config_path
+        self.log_path = self.config_path.parent / "mediamtx.log"
         self.proc: asyncio.subprocess.Process | None = None
+        self.stdout_task: asyncio.Task | None = None
         self.stderr_task: asyncio.Task | None = None
         self.client = httpx.AsyncClient(base_url=MEDIAMTX_API, timeout=httpx.Timeout(8.0, connect=3.0))
         self._stopping = False
@@ -831,9 +835,11 @@ hlsVariant: mpegts
 hlsSegmentCount: 5
 hlsSegmentDuration: 1s
 hlsSegmentMaxSize: 50MB"""
+        log_file = json.dumps(str(self.log_path))
         cfg = f"""# Automatisch erzeugt von tube2rtsp
 logLevel: info
-logDestinations: [stdout]
+logDestinations: [stdout, file]
+logFile: {log_file}
 # Lange Timeouts: zwischen Startbild und erstem Video (oder bei langsamen Downloads)
 # darf der Publisher auch mal > 20 s keine Pakete senden, ohne getrennt zu werden.
 readTimeout: 1800s
@@ -877,14 +883,28 @@ paths:
 
     async def start(self) -> None:
         self._stopping = False
+        # Protokolldatei beim Start rotieren, damit sie nicht unbegrenzt wächst.
+        try:
+            if self.log_path.exists() and self.log_path.stat().st_size > self.LOG_MAX_BYTES:
+                old_log = self.log_path.with_name(self.log_path.name + ".1")
+                with contextlib.suppress(FileNotFoundError):
+                    old_log.unlink()
+                self.log_path.replace(old_log)
+        except OSError:
+            pass
         self.write_config()
         self.proc = await asyncio.create_subprocess_exec(
             MEDIAMTX_BIN,
             str(self.config_path),
-            stdout=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        self.stderr_task = asyncio.create_task(self._pump_stderr(self.proc), name="mediamtx-stderr")
+        self.stdout_task = asyncio.create_task(
+            self._pump_stream(self.proc.stdout), name="mediamtx-stdout",
+        )
+        self.stderr_task = asyncio.create_task(
+            self._pump_stream(self.proc.stderr), name="mediamtx-stderr",
+        )
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             if self.proc.returncode is not None:
@@ -899,21 +919,28 @@ paths:
             await asyncio.sleep(0.2)
         raise RuntimeError("MediaMTX-API nicht erreichbar")
 
-    async def _pump_stderr(self, proc: asyncio.subprocess.Process) -> None:
-        assert proc.stderr is not None
+    async def _pump_stream(self, stream: asyncio.StreamReader | None) -> None:
+        if stream is None:
+            return
         try:
             while True:
-                raw = await proc.stderr.readline()
+                raw = await stream.readline()
                 if not raw:
                     break
                 line = raw.decode("utf-8", "replace").strip()
                 if not line:
                     continue
-                low = line.lower()
-                if "err" in low or "fatal" in low or "warn" in low:
-                    log.warning("[mediamtx] %s", line[:400])
+                upper = line
+                if " ERR " in upper or " FTL " in upper:
+                    log.error("[mediamtx] %s", line[:1000])
+                elif " WRN " in upper:
+                    log.warning("[mediamtx] %s", line[:1000])
+                elif " DBG " in upper:
+                    log.debug("[mediamtx] %s", line[:1000])
                 else:
-                    log.debug("[mediamtx] %s", line[:400])
+                    # Info-Zeilen (u. a. RTSP-/HLS-Sessions, Client-Verbindungen)
+                    # sichtbar in WebUI-/Docker-Logs protokollieren.
+                    log.info("[mediamtx] %s", line[:1000])
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -935,11 +962,13 @@ paths:
                     proc.kill()
                 with contextlib.suppress(Exception):
                     await proc.wait()
-        if self.stderr_task is not None:
-            self.stderr_task.cancel()
-            with contextlib.suppress(Exception):
-                await self.stderr_task
-            self.stderr_task = None
+        for attr in ("stdout_task", "stderr_task"):
+            task = getattr(self, attr)
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(Exception):
+                    await task
+                setattr(self, attr, None)
         with contextlib.suppress(Exception):
             await self.client.aclose()
 

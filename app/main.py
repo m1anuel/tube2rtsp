@@ -64,7 +64,18 @@ def _track_hls_client(stream_path: str, request: Request) -> None:
     for key, val in list(bucket.items()):
         if now - float(val.get("last") or 0.0) > _HLS_CLIENT_TTL:
             bucket.pop(key, None)
-    bucket[(ip, ua)] = {"ip": ip, "user_agent": ua, "protocol": "HLS", "last": now}
+            log.info(
+                "[hls] Client getrennt (keine Anfragen seit %.0f s): %s – IP %s, User-Agent: %s",
+                _HLS_CLIENT_TTL, stream_path, val.get("ip") or "?",
+                (val.get("user_agent") or "-")[:160],
+            )
+    key = (ip, ua)
+    if key not in bucket:
+        log.info(
+            "[hls] Client verbunden: %s – IP %s, User-Agent: %s",
+            stream_path, ip, (ua or "-")[:160],
+        )
+    bucket[key] = {"ip": ip, "user_agent": ua, "protocol": "HLS", "last": now}
 
 
 def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
@@ -76,6 +87,11 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     for key, val in list(bucket.items()):
         if now - float(val.get("last") or 0.0) > _HLS_CLIENT_TTL:
             bucket.pop(key, None)
+            log.info(
+                "[hls] Client getrennt (keine Anfragen seit %.0f s): %s – IP %s, User-Agent: %s",
+                _HLS_CLIENT_TTL, stream_path, val.get("ip") or "?",
+                (val.get("user_agent") or "-")[:160],
+            )
             continue
         out.append({"ip": val["ip"], "user_agent": val["user_agent"], "protocol": "HLS"})
     if not bucket:
@@ -83,7 +99,7 @@ def _hls_clients(stream_path: str) -> list[dict[str, Any]]:
     return out
 
 STATIC_DIR = Path(__file__).parent / "static"
-APP_VERSION = "1.45.52"
+APP_VERSION = "1.45.53"
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8080"))
 RTSP_PORT_ENV = int(os.environ.get("RTSP_PORT", "8554"))
 HLS_UPSTREAM = os.environ.get("MEDIAMTX_HLS_URL", "http://127.0.0.1:8888").rstrip("/")
@@ -549,7 +565,17 @@ async def hls_proxy(path: str, request: Request) -> Response:
         upstream = await client.send(client.build_request(request.method, url, headers=headers), stream=True)
     except Exception as exc:
         await client.aclose()
+        log.warning(
+            "[hls] HLS-Proxy-Fehler für %s: %s", path, exc,
+        )
         raise HTTPException(status_code=502, detail=f"HLS nicht erreichbar: {exc}") from exc
+    if upstream.status_code >= 400:
+        ip = request.client.host if request.client else "?"
+        ua = (request.headers.get("user-agent") or "-").strip()[:160]
+        log.info(
+            "[hls] %s lieferte HTTP %s für %s – IP %s, User-Agent: %s",
+            path, upstream.status_code, request.method, ip, ua,
+        )
     out_headers: dict[str, str] = {}
     for k in (
         "content-type", "content-length", "cache-control", "etag", "last-modified",
