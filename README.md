@@ -18,7 +18,8 @@ preloading, and logs.
   choose sort orders and videos per site; view live status and logs. Available in German and
   English via the flag switcher in the top bar (choice is stored in the browser).
 - **Background preload and pre-testing**: upcoming videos are resolved, downloaded one at a
-  time, and validated in advance, so playback can start from a ready pool.
+  time, and validated in advance, so playback can start from a ready pool. The next/current
+  video may use parallel connections so per-connection throttling does not slow playback.
 - **No preconfigured sites**: a fresh installation starts with an empty site list.
 
 ## Deployment

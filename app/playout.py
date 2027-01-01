@@ -2983,10 +2983,20 @@ class StreamWorker:
         await asyncio.to_thread(self._download_http_sync, item, resolved, out_path, unlimited)
         return out_path
 
+    PARALLEL_MIN_BYTES = 16 * 1024 * 1024
+    PARALLEL_MAX_PARTS = 16
+    PARALLEL_WORKERS = 12
+    PART_TARGET_BYTES = 8 * 1024 * 1024
+
     def _download_http_sync(
         self, item: VideoItem, resolved: ResolvedStream, out_path: Path, unlimited: Any = False,
     ) -> None:
-        """Direkter Datei-Download per curl_cffi in einem Thread (eine Verbindung)."""
+        """Direkter Datei-Download per curl_cffi in einem Thread.
+
+        Für das aktuelle/nächste Video (unlimited) werden große Dateien parallel
+        in mehreren Range-Teilen geladen (Quellen drosseln oft pro Verbindung).
+        Hintergrund-Vorladen lädt schlicht über eine Verbindung.
+        """
         import time as _time
 
         from curl_cffi import requests as curl_requests
@@ -2994,6 +3004,49 @@ class StreamWorker:
         headers = dict(resolved.headers or {})
         headers.setdefault("User-Agent", adapters.USER_AGENT)
         headers.setdefault("Accept", "*/*")
+        total = 0
+        if _is_unlimited(unlimited):
+            # Range-Unterstützung und Gesamtgröße ermitteln
+            try:
+                probe_session = curl_requests.Session(impersonate="chrome")
+                try:
+                    pr = probe_session.get(
+                        resolved.url, headers={**headers, "Range": "bytes=0-0"},
+                        stream=True, timeout=45, allow_redirects=True,
+                    )
+                    try:
+                        if pr.status_code == 206:
+                            cr = pr.headers.get("content-range") or ""
+                            m = re.search(r"/(\d+)\s*$", cr)
+                            if m:
+                                total = int(m.group(1))
+                    finally:
+                        with contextlib.suppress(Exception):
+                            pr.close()
+                finally:
+                    with contextlib.suppress(Exception):
+                        probe_session.close()
+            except Exception as exc:
+                log.debug("[%s] Range-Probe fehlgeschlagen: %s", self.name, exc)
+        if total >= self.PARALLEL_MIN_BYTES:
+            try:
+                self._download_parallel(item, resolved, headers, out_path, total, unlimited=unlimited)
+                self._progress(item, f"Geladen ({human_bytes(total)})", total, total)
+                return
+            except PublisherStopped:
+                raise
+            except Exception as exc:
+                if _download_aborted(self):
+                    raise PublisherStopped("gestoppt")
+                log.warning(
+                    "[%s] Paralleler Download fehlgeschlagen (%s) – versuche Einzelverbindung",
+                    self.name, exc,
+                )
+                with contextlib.suppress(FileNotFoundError):
+                    out_path.unlink()
+                for part in out_path.parent.glob(out_path.name + ".part*"):
+                    with contextlib.suppress(FileNotFoundError):
+                        part.unlink()
         last_exc: Exception | None = None
         for attempt in range(2):
             if _download_aborted(self):
@@ -3052,6 +3105,132 @@ class StreamWorker:
                     with contextlib.suppress(Exception):
                         session.close()
         raise RuntimeError(f"Download fehlgeschlagen: {last_exc}")
+
+    def _download_parallel(
+        self, item: VideoItem, resolved: ResolvedStream, headers: dict[str, str],
+        out_path: Path, total: int, unlimited: Any = False,
+    ) -> None:
+        """Große Datei in mehreren Range-Teilen parallel laden und zusammenfügen."""
+        import threading
+        import time as _time
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        from curl_cffi import requests as curl_requests
+
+        n_parts = max(2, min(self.PARALLEL_MAX_PARTS, (total + self.PART_TARGET_BYTES - 1) // self.PART_TARGET_BYTES))
+        chunk = (total + n_parts - 1) // n_parts
+        parts = [(i, i * chunk, min(total - 1, (i + 1) * chunk - 1)) for i in range(n_parts) if i * chunk < total]
+        workers = min(self.PARALLEL_WORKERS, len(parts))
+        log.info(
+            "[%s] Paralleler Download: %s in %d Teilen (%d Verbindungen)",
+            self.name, human_bytes(total), len(parts), workers,
+        )
+        abort = threading.Event()
+        done_lock = threading.Lock()
+        state = {"done": 0, "last": 0.0}
+
+        def _fetch_part(idx: int, start: int, end: int) -> Path:
+            part_path = out_path.parent / f"{out_path.name}.part{idx:02d}"
+            want = end - start + 1
+            last_exc: Exception | None = None
+            for attempt in range(2):
+                if _download_aborted(self):
+                    raise PublisherStopped("gestoppt")
+                if abort.is_set():
+                    raise RuntimeError("Download abgebrochen")
+                sess = None
+                resp = None
+                written = 0
+                try:
+                    sess = curl_requests.Session(impersonate="chrome")
+                    hs = dict(headers)
+                    hs["Range"] = f"bytes={start}-{end}"
+                    resp = sess.get(resolved.url, headers=hs, stream=True, timeout=45, allow_redirects=True)
+                    if resp.status_code != 206:
+                        raise RuntimeError(f"Teil {idx}: HTTP {resp.status_code} (206 erwartet)")
+                    with open(part_path, "wb") as fh:
+                        for c in resp.iter_content(CHUNK):
+                            if _download_aborted(self):
+                                raise PublisherStopped("gestoppt")
+                            if abort.is_set():
+                                raise RuntimeError("Download abgebrochen")
+                            if not c:
+                                continue
+                            if not _is_unlimited(unlimited):
+                                DOWNLOAD_LIMITER.consume(len(c))
+                            fh.write(c)
+                            written += len(c)
+                            with done_lock:
+                                state["done"] += len(c)
+                                now = _time.monotonic()
+                                if now - state["last"] >= 0.5:
+                                    state["last"] = now
+                                    d = state["done"]
+                                    self._progress(
+                                        item, f"Lädt herunter … {human_bytes(d)} / {human_bytes(total)}", d, total,
+                                    )
+                    if written < want:
+                        raise RuntimeError(f"Teil {idx} unvollständig ({written}/{want})")
+                    return part_path
+                except PublisherStopped:
+                    raise
+                except Exception as exc:
+                    last_exc = exc
+                    with contextlib.suppress(FileNotFoundError):
+                        part_path.unlink()
+                    if attempt == 0 and not _download_aborted(self) and not abort.is_set():
+                        _time.sleep(0.8)
+                finally:
+                    if resp is not None:
+                        with contextlib.suppress(Exception):
+                            resp.close()
+                    if sess is not None:
+                        with contextlib.suppress(Exception):
+                            sess.close()
+            raise RuntimeError(f"Teil {idx} fehlgeschlagen: {last_exc}")
+
+        results: dict[int, Path] = {}
+        pending = {i: (s, e) for i, s, e in parts}
+        last_errors: dict[int, Exception] = {}
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dl") as ex:
+            for round_no in range(2):
+                if not pending:
+                    break
+                if abort.is_set():
+                    raise RuntimeError("Download abgebrochen")
+                if round_no:
+                    _time.sleep(1.0)
+                futures = {ex.submit(_fetch_part, i, s, e): i for i, (s, e) in pending.items()}
+                round_errors: dict[int, Exception] = {}
+                for fut in as_completed(futures):
+                    idx = futures[fut]
+                    try:
+                        results[idx] = fut.result()
+                    except PublisherStopped:
+                        abort.set()
+                        for f in futures:
+                            f.cancel()
+                        raise
+                    except Exception as exc:
+                        round_errors[idx] = exc
+                pending = {i: pending[i] for i in round_errors}
+                last_errors = round_errors
+        if pending:
+            idx = sorted(pending)[0]
+            raise RuntimeError(f"Teil {idx} fehlgeschlagen: {last_errors.get(idx)}")
+
+        with open(out_path, "wb") as out:
+            for i, _, _ in parts:
+                part_path = results[i]
+                with open(part_path, "rb") as pf:
+                    shutil.copyfileobj(pf, out, 1024 * 1024)
+                with contextlib.suppress(FileNotFoundError):
+                    part_path.unlink()
+        got = out_path.stat().st_size
+        if got != total:
+            with contextlib.suppress(FileNotFoundError):
+                out_path.unlink()
+            raise RuntimeError(f"Zusammengesetzte Datei unvollständig ({got}/{total} Bytes)")
 
     async def _download_hls(
         self, item: VideoItem, resolved: ResolvedStream, dl_dir: Path, unlimited: Any = False,
@@ -3582,8 +3761,13 @@ async def _ffprobe_json_path(path: str | Path) -> dict[str, Any]:
 class _PreloadDownloader:
     """Reicht die Download-Methoden des StreamWorkers an einen eigenständigen Kontext weiter."""
 
+    PARALLEL_MIN_BYTES = StreamWorker.PARALLEL_MIN_BYTES
+    PARALLEL_MAX_PARTS = StreamWorker.PARALLEL_MAX_PARTS
+    PARALLEL_WORKERS = StreamWorker.PARALLEL_WORKERS
+    PART_TARGET_BYTES = StreamWorker.PART_TARGET_BYTES
     _download_http = StreamWorker._download_http
     _download_http_sync = StreamWorker._download_http_sync
+    _download_parallel = StreamWorker._download_parallel
     _download_hls = StreamWorker._download_hls
     _download_hls_sync = StreamWorker._download_hls_sync
     _download_ytdlp = StreamWorker._download_ytdlp
@@ -4241,7 +4425,7 @@ class PreloadManager:
         #    der Download bereits läuft und noch nicht vollständig ist.
         reserved = [
             e for e in self.entries.values()
-            if e.in_use and not e.claimed and e.state in ("waiting", "preparing")
+            if e.in_use and not e.claimed and e.state in ("waiting", "preparing") and not e.processing
         ]
         if reserved:
             target = reserved[0]
@@ -4250,7 +4434,7 @@ class PreloadManager:
             prep_uid = getattr(worker, "_preparing_uid", None) if worker is not None and worker.kind == "mix" else None
             if prep_uid:
                 ent = self.entries.get(prep_uid)
-                if ent is not None and not ent.claimed and ent.state in ("waiting", "preparing"):
+                if ent is not None and not ent.claimed and ent.state in ("waiting", "preparing") and not ent.processing:
                     target = ent
         if target is None:
             # Wenn der Mix schon fertige Folgevideo-Segmente hat, ist das nächste
@@ -4262,7 +4446,7 @@ class PreloadManager:
                 if not q:
                     continue
                 for cand in q:
-                    if not cand.claimed and cand.state in ("waiting", "preparing"):
+                    if not cand.claimed and cand.state in ("waiting", "preparing") and not cand.processing:
                         target = cand
                         break
                 if target is not None:
